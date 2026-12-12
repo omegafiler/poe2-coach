@@ -10,6 +10,11 @@ It walks you through:
 5. installing the **NeverSink loot filter** and pre-selecting it
 6. launching the game and showing an in-game cheat sheet
 
+When something goes wrong:
+- **Fix a problem:** pick the symptom (crashes, stutter, lag, controller, build missing, filter, can't join friends...). You get plain steps and one-click fixes: repair game files, clear shader cache, switch graphics mode, reset settings, network test.
+- **Diagnostics:** checks everything and reads the game's own log for known errors. It saves `poe2-diagnostics.txt` on your Desktop to send to a friend. Personal folder names are removed.
+- **Update this tool:** the tool checks for a newer version once a day.
+
 ## Windows
 1. Download this repo: green **Code** button → **Download ZIP**. Extract it anywhere.
 2. Double-click **`PoE2 Setup (Windows).bat`** → choose **1) Full setup**.
@@ -21,7 +26,7 @@ git clone https://github.com/omegafiler/poe2-coach ~/projects/poe2-coach
 ~/projects/poe2-coach/install.sh     # puts `poe2` in ~/.local/bin (+ Claude skill if you use Claude Code)
 poe2                                  # menu -> 1) Full setup
 ```
-Other commands: `poe2 status | setup | league | build choose | build friend | build install [zip] | filter [level] | launch | verify | tips | paths`
+Other commands: `poe2 fix | doctor | self-update | status | setup | league | build choose | build friend | build install [zip] | filter [level] | launch | verify | tips | paths`
 
 Works with native, Flatpak and Snap Steam, and with Steam libraries on other drives. Needs `curl` and `unzip`, which most distros include.
 
@@ -46,7 +51,7 @@ Recommended builds live in `data/guides.tsv` (tab-separated: style, focus, butto
 
 To override detection, set `POE2_STEAM`, `POE2_DOCS` and `POE2_DOWNLOADS`.
 
-## Troubleshooting
+## Troubleshooting (the tool's "Fix a problem" covers much more)
 - **Build doesn't show in the Build Planner:** restart the game. Then check **Check status** in the menu, which lists the installed build files.
 - **The filter isn't selected:** in game, go to Options > Game > Item Filter and pick NeverSink. The tool saves your original settings as `poe2_production_Config.ini.bak-poe2coach`.
 - **Linux, "settings folder doesn't exist yet":** launch the game once, then run the tool again. A build you downloaded earlier is installed automatically.

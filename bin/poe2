@@ -147,27 +147,16 @@ cmd_filter() {
   select_filter "$file"
 }
 
-# Best effort: write item_filter= into the game config so it's pre-selected. Game must be closed.
+# Best effort: pre-select the filter in the game config (game must be closed).
 select_filter() {
-  local file="$1"; need_docs || return 1
-  local ini="$D/$INI_NAME"
-  if game_running; then warn "The game is running, so pick it yourself: Options > Game > Item Filter > '${file%.filter}'."; return 0; fi
-  [ -f "$ini" ] || { warn "No game settings yet: pick the filter in game under Options > Game > Item Filter."; return 0; }
-  [ -f "$ini.bak-poe2coach" ] || cp -p "$ini" "$ini.bak-poe2coach"     # keep the ORIGINAL settings
-  local tmp="$ini.tmp-poe2coach"
-  # Whole-file edit: replace an existing item_filter= line, else insert one right after [UI].
-  FILE="$file" perl -0777 -pe '
-    my $v = $ENV{FILE};
-    if (/^item_filter=/m) { s/^item_filter=[^\r\n]*/item_filter=$v/m }
-    else { s/^((?:\xEF\xBB\xBF)?\[UI\][^\r\n]*)(\r?\n)/$1$2item_filter=$v$2/m }
-  ' "$ini" > "$tmp" || { rm -f "$tmp"; fail "Couldn't edit the game settings."; return 1; }
-  if grep -aqxF "item_filter=$file" <(tr -d '\r' < "$tmp"); then
-    cat "$tmp" > "$ini"; rm -f "$tmp"           # cat keeps the file's owner/permissions
+  local file="$1"
+  local manual="In game: Options > Game > Item Filter > '${file%.filter}'."
+  if game_running; then warn "The game is running, so pick it yourself. $manual"; return 0; fi
+  ini_file >/dev/null || { warn "No game settings yet. $manual"; return 0; }
+  if ini_set UI item_filter "$file"; then
     ok "Pre-selected it in the game settings (original saved as $INI_NAME.bak-poe2coach)."
     say "On first launch, check Options > Game > Item Filter shows NeverSink."
-  else
-    rm -f "$tmp"; warn "Couldn't pre-select it automatically. In game: Options > Game > Item Filter > '${file%.filter}'."
-  fi
+  else warn "Couldn't pre-select it automatically. $manual"; fi
   return 0
 }
 
@@ -256,6 +245,279 @@ cmd_build_remove() {
   need_docs || return 1
   local f n=0; for f in "$D/BuildPlanner"/*"$1"*; do [ -f "$f" ] && rm -v "$f" && n=$((n+1)); done
   [ $n -gt 0 ] || warn "No build file matched '$1'."
+}
+
+# ---------- helpers for diagnostics / fixes ----------
+META="$ROOT/data/meta.txt"; TROUBLE="$ROOT/data/troubleshoot.txt"; LOGPAT="$ROOT/data/logpatterns.tsv"
+meta() { grep -m1 "^$1=" "$META" 2>/dev/null | cut -d= -f2-; }
+repo_slug() { local r; r=$(meta repo); echo "${r:-omegafiler/poe2-coach}"; }
+OS_TAG=linux
+
+game_dir() {
+  local m inst; m=$(manifest) || return 1
+  inst=$(grep -oP '"installdir"\s+"\K[^"]+' "$m" | head -1)
+  [ -n "$inst" ] && [ -d "$(dirname "$m")/common/$inst" ] && { echo "$(dirname "$m")/common/$inst"; return 0; }
+  return 1
+}
+client_log() { local g; g=$(game_dir) || return 1; [ -f "$g/logs/Client.txt" ] && { echo "$g/logs/Client.txt"; return 0; }; return 1; }
+# The game's AppData folders inside the Proton prefix (shader caches live in Local and/or Roaming).
+appdata_dirs() {
+  [ -n "${POE2_APPDATA:-}" ] && { echo "$POE2_APPDATA"; return 0; }
+  local d base; d=$(game_docs) || return 1
+  case "$d" in */Documents/My\ Games/Path\ of\ Exile\ 2) base="${d%/Documents/My Games/Path of Exile 2}/AppData" ;; *) return 1 ;; esac
+  echo "$base/Local/Path of Exile 2"; echo "$base/Roaming/Path of Exile 2"
+}
+ini_file() { local d; d=$(game_docs) || return 1; [ -f "$d/$INI_NAME" ] && { echo "$d/$INI_NAME"; return 0; }; return 1; }
+ini_get() { local i; i=$(ini_file) || return 1; grep -a -m1 "^$1=" "$i" | cut -d= -f2- | tr -d '\r'; }
+
+# ini_set SECTION KEY VALUE: replace KEY= anywhere, else insert after [SECTION]. Keeps BOM/CRLF; keeps first backup.
+ini_set() {
+  local sec="$1" key="$2" val="$3" ini tmp
+  ini=$(ini_file) || { warn "No game settings file yet (launch the game once)."; return 1; }
+  game_running && { warn "Close the game first, then try again."; return 1; }
+  [ -f "$ini.bak-poe2coach" ] || cp -p "$ini" "$ini.bak-poe2coach"
+  tmp="$ini.tmp-poe2coach"
+  SEC="$sec" KEY="$key" VAL="$val" perl -0777 -pe '
+    my ($s,$k,$v) = ($ENV{SEC}, quotemeta($ENV{KEY}), $ENV{VAL});
+    if (/^$k=/m) { s/^$k=[^\r\n]*/$ENV{KEY}=$v/m }
+    else { s/^((?:\xEF\xBB\xBF)?\[\Q$s\E\][^\r\n]*)(\r?\n)/$1$2$ENV{KEY}=$v$2/m }
+  ' "$ini" > "$tmp" || { rm -f "$tmp"; fail "Couldn't edit the game settings."; return 1; }
+  if grep -aqxF "$key=$val" < <(tr -d '\r' < "$tmp"); then cat "$tmp" > "$ini"; rm -f "$tmp"; return 0; fi
+  rm -f "$tmp"; return 1
+}
+
+human_kb() { awk -v k="$1" 'BEGIN{ if (k>=1048576) printf "%.1f GB", k/1048576; else if (k>=1024) printf "%.0f MB", k/1024; else printf "%d KB", k }'; }
+
+# ---------- one-click fixes ----------
+fix_clear_shaders() {
+  local roots; roots=$(appdata_dirs) || { warn "Couldn't find the shader cache folder (launch the game once first)."; return 1; }
+  game_running && { warn "Close the game first, then try again."; return 1; }
+  local dirs=() a d kb=0 k
+  while IFS= read -r a; do
+    for d in ShaderCacheVulkan ShaderCacheD3D12 ShaderCacheD3D11 ShaderCache Shaders Pipelines; do
+      [ -d "$a/$d" ] || continue
+      dirs+=("$a/$d"); k=$(du -sk "$a/$d" 2>/dev/null | cut -f1); [[ "$k" =~ ^[0-9]+$ ]] || k=0; kb=$((kb + k))
+    done
+  done <<<"$roots"
+  [ ${#dirs[@]} -gt 0 ] || { ok "The shader cache is already empty."; return 0; }
+  say "This deletes the game's shader cache ($(human_kb $kb)). The game rebuilds it; the first load will be slower."
+  ask_yn "Clear it now?" || return 0
+  if rm -rf -- "${dirs[@]}"; then ok "Shader cache cleared."
+  else warn "Some files couldn't be deleted. Restart the PC and try again."; fi
+}
+
+fix_renderer() {
+  ini_file >/dev/null || { warn "No game settings yet - launch the game once first."; return 1; }
+  local cur; cur=$(ini_get renderer_type); cur="${cur:-(game default)}"
+  say "Current graphics mode: $cur"
+  local opts=(Vulkan DirectX12 DirectX11) c
+  c=$(ask_choice "Switch to which graphics mode?" "$([ "$cur" = Vulkan ] && echo 2 || echo 1)" "Vulkan" "DirectX 12" "DirectX 11 (oldest, most compatible)" "Cancel")
+  [ "$c" -le 3 ] || return 0
+  if ini_set DISPLAY renderer_type "${opts[$((c-1))]}"; then ok "Graphics mode set to ${opts[$((c-1))]}. Start the game to try it (original settings saved as $INI_NAME.bak-poe2coach)."
+  else warn "Couldn't change it automatically. In game: Options > Graphics > Renderer."; fi
+}
+
+fix_reset_settings() {
+  local ini; ini=$(ini_file) || { ok "There are no saved settings to reset."; return 0; }
+  game_running && { warn "Close the game first, then try again."; return 1; }
+  warn "This resets ALL game settings - graphics, sound, AND keybinds - to defaults."
+  ask_yn "Are you sure?" n || return 0
+  local keep="$ini.reset-$(date +%Y%m%d-%H%M%S)"
+  mv -- "$ini" "$keep" && ok "Settings reset. Your old settings are saved as $(basename "$keep") - put it back to undo."
+}
+
+fix_network() {
+  command -v curl >/dev/null || { warn "curl is not installed, so I can't test the connection."; return 1; }
+  local u r bad=0
+  for u in https://www.pathofexile.com/ https://pathofexile2.com/ https://store.steampowered.com/; do
+    r=$(curl -s -o /dev/null -w '%{http_code} %{time_total}' --max-time 10 "$u" 2>/dev/null) || r="fail"
+    case "$r" in fail|000*) fail "  $u - no response"; bad=1 ;; *) say "  $u - OK ($(awk -v t="${r#* }" 'BEGIN{printf "%.0f ms", t*1000}'))" ;; esac
+  done
+  [ $bad -eq 0 ] && ok "Internet looks fine. If the game still lags, try a different Gateway at the login screen." \
+                 || warn "Some sites didn't answer: check your internet connection, router, or VPN."
+  return 0
+}
+
+run_fix_action() {
+  case "$1" in
+    verify) cmd_verify ;; clear-shaders) fix_clear_shaders ;; renderer) fix_renderer ;; reset-settings) fix_reset_settings ;;
+    filter) cmd_filter regular ;; build-install) cmd_build_install ;; league) cmd_league ;; network) fix_network ;;
+    status) cmd_status ;; diagnose) cmd_doctor ;; *) warn "(unknown fix: $1)" ;;
+  esac
+}
+
+cmd_fix() {
+  [ -f "$TROUBLE" ] || { fail "Troubleshooting guide missing ($TROUBLE)."; return 1; }
+  local ids=() titles=() line
+  while IFS= read -r line; do
+    [[ "$line" =~ ^==\ ([a-z0-9-]+)\ \|\ (.*)$ ]] && { ids+=("${BASH_REMATCH[1]}"); titles+=("${BASH_REMATCH[2]}"); }
+  done < "$TROUBLE"
+  title "Fix a problem"
+  local c; c=$(ask_choice "What's going wrong?" 1 "${titles[@]}" "Something else - run diagnostics") || return 0
+  if [ "$c" -gt ${#ids[@]} ]; then cmd_doctor; return; fi
+  show_fix "${ids[$((c-1))]}"
+}
+
+# show_fix ID: print steps for this OS, then offer each one-click fix.
+show_fix() {
+  local id="$1" in=0 line fixes=() t
+  while IFS= read -r line; do
+    if [[ "$line" =~ ^==\ ([a-z0-9-]+)\ \|\ (.*)$ ]]; then
+      [ "${BASH_REMATCH[1]}" = "$id" ] && { in=1; title "${BASH_REMATCH[2]}"; continue; }
+      [ $in -eq 1 ] && break; continue
+    fi
+    [ $in -eq 1 ] || continue
+    case "$line" in
+      '#'*|'') ;;
+      '!fix '*) fixes+=("${line#!fix }") ;;
+      '[linux] '*)   [ "$OS_TAG" = linux ] && say "${line#\[linux\] }" ;;
+      '[windows] '*) [ "$OS_TAG" = windows ] && say "${line#\[windows\] }" ;;
+      *) say "$line" ;;
+    esac
+  done < "$TROUBLE"
+  for t in "${fixes[@]}"; do
+    echo
+    ask_yn "${t#*| }" && { run_fix_action "$(echo "${t%%|*}" | tr -d ' ')"; }
+  done
+  return 0
+}
+
+# ---------- diagnostics ----------
+REPORT=()
+rep() {  # rep ok|warn|bad|info "text"
+  local tag
+  case "$1" in ok) tag="[ OK ]"; ok "$tag $2";; warn) tag="[WARN]"; warn "$tag $2";; bad) tag="[FAIL]"; printf '%s%s %s%s\n' "$C_R" "$tag" "$2" "$C_0";; *) tag="[INFO]"; say "$tag $2";; esac
+  REPORT+=("$tag $2")
+}
+
+issue_title() { grep -m1 "^== $1 |" "$TROUBLE" 2>/dev/null | sed 's/^== [^|]*| //'; }
+
+scan_log() {  # recent sessions of Client.txt vs data/logpatterns.tsv
+  local log; log=$(client_log) || { rep info "No game log yet (the game hasn't run)."; return 0; }
+  # Last ~30 MB, cut to the last 3 game sessions (byte offset of the 3rd-to-last "LOG FILE OPENING").
+  local win recent off
+  [ -f "$LOGPAT" ] || { rep info "Log check skipped (data/logpatterns.tsv is missing - re-download the tool)."; return 0; }
+  win=$(mktemp) && recent=$(mktemp) || { rm -f "${win:-}" "${recent:-}"; rep info "Couldn't read the game log."; return 0; }
+  tail -c 30000000 "$log" > "$win" || { rm -f "$win" "$recent"; rep info "Couldn't read the game log."; return 0; }
+  off=$(grep -abo 'LOG FILE OPENING' "$win" | tail -3 | head -1 | cut -d: -f1)
+  [[ "$off" =~ ^[0-9]+$ ]] || off=0
+  tail -c +"$((off + 1))" "$win" > "$recent"; rm -f "$win"
+  local found=0 pat lvl issue msg cnt
+  while IFS=$'\t' read -r pat lvl issue msg; do
+    [ "$pat" = pattern ] && continue
+    cnt=$(grep -acE "$pat" "$recent")   # counts matching LINES (Windows counts lines too)
+    [ "${cnt:-0}" -gt 0 ] || continue
+    found=1
+    case "$lvl" in error) rep bad "Game log: $msg (seen $cnt time(s) in recent sessions) -> menu: Fix a problem > $(issue_title "$issue")";;
+                   warn) rep warn "Game log: $msg (seen $cnt time(s)) -> menu: Fix a problem > $(issue_title "$issue")";;
+                   *) rep info "Game log: $msg";; esac
+  done < "$LOGPAT"
+  rm -f "$recent"
+  [ $found -eq 0 ] && rep ok "Game log: no known problems in the last few sessions."
+  return 0
+}
+
+cmd_doctor() {
+  REPORT=()
+  title "Diagnostics"
+  local v ver ago; ver=$(meta version); v=$(meta data_verified)
+  rep info "poe2-coach ${ver:-?} - build list checked for patch $(meta game_patch) on ${v:-?}"
+  local vs; vs=$(date -d "$v" +%s 2>/dev/null); [[ "$vs" =~ ^[0-9]+$ ]] || v=""
+  if [ -n "$v" ]; then ago=$(( ( $(date +%s) - vs ) / 86400 ))
+    [ "$ago" -gt 45 ] && rep warn "The build list is $ago days old - use 'Update this tool' to get the newest."; fi
+  rep info "System: $( . /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-Linux}" ), kernel $(uname -r), ${XDG_CURRENT_DESKTOP:-?} ${XDG_SESSION_TYPE:-}"
+
+  # Steam + game
+  local sr; sr=$(steam_roots | head -1)
+  if [ -z "$sr" ]; then rep bad "Steam: not found. Install Steam first."
+  else case "$sr" in *com.valvesoftware.Steam*) rep ok "Steam: Flatpak ($sr)";; *snap/steam*) rep ok "Steam: Snap ($sr)";; *) rep ok "Steam: found ($sr)";; esac; fi
+  local m; if m=$(manifest); then
+    local flags; flags=$(acf StateFlags)
+    [ "$flags" = 4 ] && rep ok "Game: installed and up to date (Steam build $(acf buildid))" || rep warn "Game: update in progress or queued (Steam state $flags) - let Steam finish."
+    local free; free=$(df -Pk "$(dirname "$m")" | awk 'NR==2{print $4}')
+    [ "${free:-0}" -lt 31457280 ] && rep warn "Disk: only $(human_kb "$free") free where the game is installed (patches need ~30 GB)." || rep ok "Disk: $(human_kb "$free") free"
+    local pv; pv=$(cat "$(dirname "$m")/compatdata/$APPID/version" 2>/dev/null); [ -n "$pv" ] && rep info "Proton prefix version: $pv"
+  else rep bad "Game: not installed in Steam (menu: Install / update the game)."; fi
+
+  # Hardware
+  local mem; mem=$(awk '/MemTotal/{print $2}' /proc/meminfo)
+  [ "${mem:-0}" -lt 15000000 ] && rep warn "RAM: $(human_kb "$mem") - the game wants 16 GB; close browsers/Discord while playing." || rep ok "RAM: $(human_kb "$mem")"
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    rep info "GPU: $(nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader 2>/dev/null | head -1)"
+  elif command -v lspci >/dev/null 2>&1; then
+    rep info "GPU: $(lspci | grep -Ei 'vga|3d controller' | head -2 | cut -d: -f3- | tr '\n' ';')"
+  fi
+
+  # Game settings, builds, filter
+  local D; if D=$(game_docs); then
+    rep info "Graphics mode: $(ini_get renderer_type || echo default)   Input mode: $(ini_get user_input_mode || echo default)"
+    local f n=0 badb=0
+    for f in "$D/BuildPlanner"/*.build; do
+      [ -f "$f" ] || continue; n=$((n+1))
+      if command -v python3 >/dev/null; then python3 -I -c 'import json,sys; json.load(open(sys.argv[1],encoding="utf-8-sig"))' "$f" 2>/dev/null || { badb=1; rep bad "Build file is damaged: $(basename "$f") - re-download it."; }
+      else head -c 16 "$f" | LC_ALL=C tr -d '\357\273\277 \t\r\n' | head -c 1 | grep -q '{' || { badb=1; rep bad "Build file looks damaged: $(basename "$f")"; }; fi
+    done
+    [ $n -eq 0 ] && rep warn "Builds: none installed (menu: Pick / change my build)." || { [ $badb -eq 0 ] && rep ok "Builds: $n Build Planner file(s), all readable"; }
+    local sel; sel=$(ini_get item_filter)
+    if [ -z "$sel" ]; then rep warn "Loot filter: none selected (menu: Install / update loot filter)."
+    elif [[ "$sel" == *.filter ]]; then [ -f "$D/$sel" ] && rep ok "Loot filter: $sel" || rep bad "Loot filter '$sel' is selected but the file is missing - reinstall it."
+    else rep ok "Loot filter: online filter you follow ($sel)"; fi
+  else rep warn "Game settings folder not created yet - launch the game once."; fi
+  [ -f "$STATE_DIR/league" ] && rep info "League: $(cat "$STATE_DIR/league")"
+  game_running && rep info "The game is running right now."
+
+  scan_log
+
+  # Network
+  if command -v curl >/dev/null && curl -s -o /dev/null --max-time 8 https://www.pathofexile.com/; then rep ok "Internet: can reach pathofexile.com"
+  else rep warn "Internet: couldn't reach pathofexile.com (offline, blocked, or the site is down)."; fi
+
+  # Save a shareable report with personal paths removed
+  local out_dir out; out_dir=$(xdg-user-dir DESKTOP 2>/dev/null); [ -d "$out_dir" ] || out_dir="$HOME"
+  out="$out_dir/poe2-diagnostics.txt"
+  # Remove personal folder names (literal matches, so odd characters in paths can't break it).
+  { echo "PoE2 diagnostics - $(date '+%Y-%m-%d %H:%M')"; printf '%s\n' "${REPORT[@]}"; } \
+    | H="$HOME" U="${USER:-$(id -un)}" perl -pe 's/\Q$ENV{H}\E(?=\/|$|\s|\))/~/g; if (length $ENV{U}) { s{/(home|media|run/media|var/home)/\Q$ENV{U}\E(?=/|\b)}{/$1/<user>}g }' > "$out"
+  echo; ok "Report saved: $out"
+  say "Send that file to a friend (or paste it to Claude) if you need help. Personal folder names are removed."
+  return 0
+}
+
+# ---------- updates for this tool ----------
+remote_meta() { curl -fsSL --max-time "${1:-8}" "https://raw.githubusercontent.com/$(repo_slug)/main/data/meta.txt" 2>/dev/null; }
+version_newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; }  # is $1 > $2
+
+cmd_self_update() {
+  title "Update this tool"
+  command -v curl >/dev/null || { fail "curl is needed to check for updates."; return 1; }
+  local rv; rv=$(remote_meta | grep -m1 '^version=' | cut -d= -f2)
+  [ -n "$rv" ] || { warn "Couldn't reach GitHub to check for updates. Try again later."; return 1; }
+  local lv; lv=$(meta version)
+  if [ -z "$lv" ]; then warn "Can't tell which version you have (data/meta.txt is missing) - re-download from https://github.com/$(repo_slug)."; return 1; fi
+  if ! version_newer "$rv" "$lv"; then ok "You have the latest version ($lv)."; return 0; fi
+  say "A newer version is available: $rv (you have $lv)."
+  if [ -d "$ROOT/.git" ] && command -v git >/dev/null; then
+    ask_yn "Update now?" || return 0
+    if git -C "$ROOT" pull --ff-only -q; then ok "Updated to $rv. Restart poe2 to use it."
+    else fail "Couldn't update automatically (local changes?). Run: git -C \"$ROOT\" pull"; fi
+  else
+    say "Download the new version from https://github.com/$(repo_slug) (Code > Download ZIP) and replace this folder."
+    open_url "https://github.com/$(repo_slug)"
+  fi
+}
+
+# Quietly check for a newer version at most once a day; print a one-line hint.
+update_hint() {
+  command -v curl >/dev/null || return 0
+  local stamp="$STATE_DIR/last-update-check" now; now=$(date +%s)
+  local last; last=$(cat "$stamp" 2>/dev/null); [[ "$last" =~ ^[0-9]+$ ]] || last=0
+  [ $(( now - last )) -lt 86400 ] && return 0
+  local rv; rv=$(remote_meta 3 | grep -m1 '^version=' | cut -d= -f2)
+  [ -n "$rv" ] || return 0                       # offline: try again next time
+  mkdir -p "$STATE_DIR"; echo "$now" > "$stamp"
+  local lv; lv=$(meta version); [ -n "$lv" ] || return 0
+  [ -n "$rv" ] && version_newer "$rv" "$lv" && warn "A newer version of this tool is available ($rv) - choose 'Update this tool'."
+  return 0
 }
 
 # ---------- interactive (no Claude needed) ----------
@@ -382,19 +644,24 @@ cmd_setup() {
 
 cmd_menu() {
   install_pending
+  update_hint
   local c lvl
   while :; do
     title "Path of Exile 2 helper"
-    c=$(ask_choice "What do you want to do?" 1 "Full setup (start here)" "Check status" "Pick / change my build" \
-      "Use a build link from a friend" "Install a downloaded build file" "Install / update loot filter" \
-      "Which league should I play?" "Launch the game" "Install / update the game (Steam)" \
-      "Repair game files (Steam verify)" "In-game cheat sheet" "Exit")
+    c=$(ask_choice "What do you want to do?" 1 "Full setup (start here)" "Check status" \
+      "Something's wrong - fix a problem" "Run diagnostics (report to share)" \
+      "Pick / change my build" "Use a build link from a friend" "Install a downloaded build file" \
+      "Install / update loot filter" "Which league should I play?" "Launch the game" \
+      "Install, update or repair the game (Steam)" "In-game cheat sheet" "Update this tool" "Exit")
     case $c in
-      1) cmd_setup ;; 2) cmd_status ;; 3) cmd_build_choose ;; 4) cmd_build_friend ;; 5) cmd_build_install ;;
-      6) lvl=$(ask_choice 'How strict? (stricter = hides more)' 2 'Soft (shows almost everything)' 'Regular (recommended)' 'Semi-strict' 'Strict (later in the game)')
+      1) cmd_setup ;; 2) cmd_status ;; 3) cmd_fix ;; 4) cmd_doctor ;;
+      5) cmd_build_choose ;; 6) cmd_build_friend ;; 7) cmd_build_install ;;
+      8) lvl=$(ask_choice 'How strict? (stricter = hides more)' 2 'Soft (shows almost everything)' 'Regular (recommended)' 'Semi-strict' 'Strict (later in the game)')
          cmd_filter "$(sed -n "${lvl}p" <<<$'soft\nregular\nsemi-strict\nstrict')" ;;
-      7) cmd_league ;; 8) cmd_launch ;; 9) cmd_install ;; 10) cmd_verify ;; 11) cmd_tips ;;
-      12) return 0 ;;
+      9) cmd_league ;; 10) cmd_launch ;;
+      11) case $(ask_choice "Steam:" 1 "Install / update the game" "Repair (verify) game files" "Back") in 1) cmd_install ;; 2) cmd_verify ;; esac ;;
+      12) cmd_tips ;; 13) cmd_self_update ;;
+      14) return 0 ;;
     esac
     press_enter
   done
@@ -408,6 +675,10 @@ poe2 — Path of Exile 2 setup helper (Linux / Steam)
   poe2 status                 install/update progress, builds, filter
   poe2 league                 which league (game mode) to play
   poe2 tips                   in-game cheat sheet
+  poe2 fix                    something's wrong: pick a problem, get steps + one-click fixes
+  poe2 doctor                 diagnostics: checks everything, saves a shareable report
+  poe2 shaders | renderer | reset-settings | network   individual fixes
+  poe2 self-update            update this tool
   poe2 install | verify       ask Steam to install/update, or verify files
   poe2 launch                 start the game
   poe2 filter [level]         NeverSink filter: soft|regular|semi-strict|strict|very-strict
@@ -426,13 +697,16 @@ have_tty() { { : </dev/tty; } 2>/dev/null; }
 
 main() {
   local cmd="${1:-menu}"; shift || true
-  case "$cmd" in menu|setup|league|build)
+  case "$cmd" in menu|setup|league|fix|self-update|update-tool|shaders|clear-shaders|renderer|reset-settings|build)
     if [ "$cmd" != build ] || [[ "${1:-}" =~ ^(choose|pick|friend)$ ]]; then
       have_tty || { fail "This part is interactive - run it in a terminal window."; return 1; }
     fi ;;
   esac
   case "$cmd" in
     menu) cmd_menu ;; setup) cmd_setup ;; tips) cmd_tips ;; league) cmd_league ;;
+    fix) cmd_fix ;; doctor|diagnose|diag) cmd_doctor ;; self-update|update-tool) cmd_self_update ;;
+    shaders|clear-shaders) fix_clear_shaders ;; renderer) fix_renderer ;; reset-settings) fix_reset_settings ;; network|net) fix_network ;;
+    version|--version) echo "poe2-coach $(meta version)" ;;
     status) cmd_status ;; paths) cmd_paths ;;
     install|update) cmd_install ;; verify|repair) cmd_verify ;; launch|play) cmd_launch ;;
     filter) cmd_filter "$@" ;;

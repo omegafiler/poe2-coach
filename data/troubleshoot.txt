@@ -1,0 +1,65 @@
+# Troubleshooting guide shared by the Windows and Linux tools. Keep it ASCII.
+# "== id | Title" starts a problem. Plain lines are steps shown to the user.
+# "[linux] ..." / "[windows] ..." lines show on that OS only.
+# "!fix action | question" offers a one-click fix. Actions:
+#   verify, clear-shaders, renderer, reset-settings, filter, build-install, league, network, status, diagnose
+== crash | The game crashes, won't start, or shows a black screen
+1. Restart Steam, then try again. If it keeps happening, restart the PC.
+2. Update your graphics driver (NVIDIA App / AMD Adrenalin / Intel Arc Control).
+[linux] 2b. In Steam: right-click PoE2 > Properties > Compatibility > try "Proton Experimental" (or GE-Proton).
+3. Close overlays/recorders (Discord overlay, MSI Afterburner/RivaTuner, OBS) and try again.
+!fix verify | Ask Steam to check and repair the game files?
+!fix renderer | Switch the graphics mode (Vulkan / DirectX 12)? This fixes many crashes.
+!fix clear-shaders | Clear the shader cache? (Safe - the game rebuilds it; the first load is slower.)
+!fix reset-settings | Last resort: reset ALL game settings (graphics AND keybinds) to defaults?
+== stutter | Stuttering, freezes, or low FPS
+1. The first hour after an update stutters while shaders build. That's normal and gets better.
+2. Lower Options > Graphics: Shadows Low, turn off Global Illumination, set an upscaler (FSR/DLSS) to Quality or Balanced.
+3. NVIDIA: in NVIDIA Control Panel set "Shader Cache Size" to 100 GB or Unlimited. If it stutters every new map with DLSS, try FSR instead.
+4. Keep the game on an SSD, not a hard drive.
+[linux] 5. In Steam > Settings > Downloads, turn off "Shader Pre-Caching" if the game processes shaders every launch.
+!fix clear-shaders | Clear the shader cache? (Fixes stutter that started after a patch.)
+!fix renderer | Switch the graphics mode (Vulkan / DirectX 12)? Some PCs run much smoother on the other one.
+== disconnect | Lag, rubber-banding, or getting disconnected
+1. At the login screen, choose the Gateway (server) closest to you, or "Auto-select".
+2. Use a wired connection if you can; Wi-Fi drops cause most disconnects.
+3. Pause big downloads/streams on your network while playing.
+4. Check if the servers are down: look at the news on pathofexile2.com or GGG's social media.
+!fix network | Test the connection to the game's website now?
+== login | Can't log in or "account" errors
+1. Make sure Steam is online (not Offline Mode).
+2. If the game says servers are down for maintenance, wait - patches often take 1-3 hours on launch week.
+3. Restart the game and Steam. If it says your account is banned or locked, contact GGG support (pathofexile.com > Support).
+!fix network | Test the connection to the game's website now?
+== controller | Controller problems, or the screen looks like a console game
+1. The game switches between controller and keyboard layouts automatically: touch the mouse to get keyboard mode, press a controller button to get controller mode.
+2. On controller, menus (inventory, Passive Skills, map) are in the Menu/Start button menu.
+3. If the controller does nothing: Steam > Settings > Controller - make sure your controller type is enabled, then restart the game.
+4. Buttons doing the wrong thing? In Steam, right-click PoE2 > Properties > Controller > try "Disable Steam Input" (or enable it if it was off).
+== build | The build guide doesn't show in the Build Planner
+1. Restart the game - it only reads build files at startup.
+2. Open the Passive Skill Tree, then click the Build Planner icon (top-left) and pick the build from the list.
+3. If the list is empty, the file isn't in the right folder - use the install option below and pick the zip you downloaded.
+!fix status | Show which build files are installed?
+!fix build-install | Install a downloaded build file now?
+== filter | Loot filter not working, or I can't see items
+1. In game: Options > Game > Item Filter - pick NeverSink.
+2. Early in the game use "Regular" or "Soft". Strict filters hide items you still need.
+3. Filters update with each patch; reinstall after big updates.
+!fix filter | Download the latest NeverSink filter and select it?
+== party | Can't join my friends
+1. Everyone must be in the same league (shown on the character select screen). Characters can't move between leagues.
+2. Solo Self-Found (SSF) characters can't party - make a normal character.
+3. You can only travel to zones your own character has reached. Meet at a waypoint you all have.
+4. Invite by account name from the Social menu, or accept their invite in the top-left.
+!fix league | Show which league to play?
+== update | Stuck updating, or the download is very slow
+1. Steam > Settings > Downloads > "Clear Download Cache", then restart Steam.
+2. Set the download region to a nearby location in the same menu.
+3. Make sure the drive has at least 30 GB free - big patches need room to unpack.
+!fix verify | Ask Steam to check and repair the game files?
+!fix status | Show download progress?
+== sound | No sound or crackling audio
+1. Check Options > Sound volume sliders, and Windows/Linux volume mixer for "Path of Exile".
+2. Pick the right output device before starting the game (the game uses the default device at launch).
+[linux] 3. Crackling under Proton: try a different Proton version (Properties > Compatibility).

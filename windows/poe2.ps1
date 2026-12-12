@@ -146,33 +146,15 @@ function Install-Filter([string]$level = 'regular') {
     Select-Filter $file
 }
 
-# Best effort: write item_filter= into the game config so it is pre-selected. Game must be closed.
-# Keeps the file's original encoding and line endings; backs up the ORIGINAL only once.
+# Best effort: pre-select the filter in the game config (game must be closed).
 function Select-Filter([string]$file) {
-    $ini = Join-Path (Get-GameDocs) $IniName
     $manual = "In game: Options > Game > Item Filter > '$($file -replace '\.filter$', '')'."
     if (Test-GameRunning) { Say "The game is running, so pick it yourself. $manual" 'Yellow'; return }
-    if (-not (Test-Path -LiteralPath $ini)) { Say "No game settings yet. $manual" 'Yellow'; return }
-    $bak = "$ini.bak-poe2coach"
-    if (-not (Test-Path -LiteralPath $bak)) { Copy-Item -LiteralPath $ini -Destination $bak }
-
-    $bytes = [IO.File]::ReadAllBytes($ini)
-    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { $enc = New-Object Text.UTF8Encoding($true) }
-    elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) { $enc = New-Object Text.UnicodeEncoding($false, $true) }
-    elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF) { $enc = New-Object Text.UnicodeEncoding($true, $true) }
-    else { $enc = New-Object Text.UTF8Encoding($false) }
-    $text = [IO.File]::ReadAllText($ini)   # strips any BOM
-    $nl = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }
-    $safe = $file.Replace('$', '$$')
-    if ($text -match '(?m)^item_filter=') {
-        $new = ([regex]'(?m)^item_filter=[^\r\n]*').Replace($text, "item_filter=$safe", 1)
-    } elseif ($text -match '(?m)^\[UI\]') {
-        $new = ([regex]'(?m)^\[UI\][^\r\n]*').Replace($text, '$0' + $nl + "item_filter=$safe", 1)
-    } else { Say "Could not pre-select it automatically. $manual" 'Yellow'; return }
-    if ($new -notmatch ('(?m)^item_filter=' + [regex]::Escape($file) + '\r?$')) { Say "Could not pre-select it automatically. $manual" 'Yellow'; return }
-    [IO.File]::WriteAllText($ini, $new, $enc)
-    Say "Pre-selected it in the game settings (original saved as $IniName.bak-poe2coach)." 'Green'
-    Say 'On first launch, check Options > Game > Item Filter shows NeverSink.'
+    if (-not (Get-IniPath)) { Say "No game settings yet. $manual" 'Yellow'; return }
+    if (Set-IniValue 'UI' 'item_filter' $file) {
+        Say "Pre-selected it in the game settings (original saved as $IniName.bak-poe2coach)." 'Green'
+        Say 'On first launch, check Options > Game > Item Filter shows NeverSink.'
+    } else { Say "Couldn't pre-select it automatically. $manual" 'Yellow' }
 }
 
 # Names of .build entries in a zip, or $null if the zip can't be read (still downloading / corrupt).
@@ -262,6 +244,396 @@ function Install-BuildFromDownloads {
     if ($f.Count -eq 0) { Say "No .zip or .build files in $dl." 'Red'; return }
     $i = Ask-Choice 'Which download is the build file?' ($f | ForEach-Object { "$($_.Name)  ($($_.LastWriteTime))" })
     [void](Install-BuildFile $f[$i - 1].FullName)
+}
+
+# ---------- settings file helpers ----------
+$MetaFile = Join-Path $Root 'data\meta.txt'
+$TroubleFile = Join-Path $Root 'data\troubleshoot.txt'
+$LogPatFile = Join-Path $Root 'data\logpatterns.tsv'
+$OsTag = 'windows'
+
+function Get-Meta([string]$key) {
+    if (-not (Test-Path -LiteralPath $MetaFile)) { return $null }
+    foreach ($l in Get-Content -LiteralPath $MetaFile) { if ($l -like "$key=*") { return $l.Substring($key.Length + 1).Trim() } }
+    return $null
+}
+function Get-RepoSlug { $r = Get-Meta 'repo'; if ($r) { return $r } else { return 'omegafiler/poe2-coach' } }
+function Get-IniPath { $p = Join-Path (Get-GameDocs) $IniName; if (Test-Path -LiteralPath $p) { return $p } else { return $null } }
+function Get-IniValue([string]$key) {
+    $ini = Get-IniPath
+    if (-not $ini) { return $null }
+    $m = [regex]::Match([IO.File]::ReadAllText($ini), '(?m)^' + [regex]::Escape($key) + '=([^\r\n]*)')
+    if ($m.Success) { return $m.Groups[1].Value.Trim() } else { return $null }
+}
+
+# Set KEY=VALUE (replace if present, else insert after [SECTION]). Keeps encoding/line endings; backs up the
+# ORIGINAL once. Returns $true only if the change is verified.
+function Set-IniValue([string]$section, [string]$key, [string]$value) {
+    $ini = Get-IniPath
+    if (-not $ini) { Say 'No game settings file yet (launch the game once).' 'Yellow'; return $false }
+    if (Test-GameRunning) { Say 'Close the game first, then try again.' 'Yellow'; return $false }
+    $bak = "$ini.bak-poe2coach"
+    if (-not (Test-Path -LiteralPath $bak)) { Copy-Item -LiteralPath $ini -Destination $bak }
+    $bytes = [IO.File]::ReadAllBytes($ini)
+    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { $enc = New-Object Text.UTF8Encoding($true) }
+    elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) { $enc = New-Object Text.UnicodeEncoding($false, $true) }
+    elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF) { $enc = New-Object Text.UnicodeEncoding($true, $true) }
+    else { $enc = New-Object Text.UTF8Encoding($false) }
+    $text = [IO.File]::ReadAllText($ini)
+    $nl = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $safe = $value.Replace('$', '$$')
+    $k = [regex]::Escape($key)
+    if ($text -match ('(?m)^' + $k + '=')) {
+        $new = ([regex]('(?m)^' + $k + '=[^\r\n]*')).Replace($text, "$key=$safe", 1)
+    } elseif ($text -match ('(?m)^\[' + [regex]::Escape($section) + '\]')) {
+        $new = ([regex]('(?m)^\[' + [regex]::Escape($section) + '\][^\r\n]*')).Replace($text, '$0' + $nl + "$key=$safe", 1)
+    } else { return $false }
+    if ($new -notmatch ('(?m)^' + $k + '=' + [regex]::Escape($value) + '\r?$')) { return $false }
+    [IO.File]::WriteAllText($ini, $new, $enc)
+    return $true
+}
+
+function Get-GameDir {
+    $m = Get-Manifest
+    if (-not $m) { return $null }
+    $inst = Get-AcfValue $m 'installdir'
+    if (-not $inst) { return $null }
+    $d = Join-Path (Join-Path (Split-Path -Parent $m) 'common') $inst
+    if (Test-Path -LiteralPath $d) { return $d } else { return $null }
+}
+# The game keeps caches under AppData\Local and/or AppData\Roaming, so check both.
+function Get-AppDataDirs {
+    if ($env:POE2_APPDATA) { return @($env:POE2_APPDATA) }
+    return @((Join-Path $env:LOCALAPPDATA 'Path of Exile 2'), (Join-Path $env:APPDATA 'Path of Exile 2'))
+}
+function Format-Size([double]$bytes) {
+    if ($bytes -ge 1GB) { return '{0:N1} GB' -f ($bytes / 1GB) }
+    if ($bytes -ge 1MB) { return '{0:N0} MB' -f ($bytes / 1MB) }
+    return '{0:N0} KB' -f ($bytes / 1KB)
+}
+
+# ---------- one-click fixes ----------
+function Clear-ShaderCache {
+    if (Test-GameRunning) { Say 'Close the game first, then try again.' 'Yellow'; return }
+    $dirs = @()
+    $size = 0
+    foreach ($a in Get-AppDataDirs) {
+        foreach ($n in 'ShaderCacheVulkan', 'ShaderCacheD3D12', 'ShaderCacheD3D11', 'ShaderCache', 'Shaders', 'Pipelines') {
+            $d = Join-Path $a $n
+            if (Test-Path -LiteralPath $d) {
+                $dirs += $d
+                $s = (Get-ChildItem -LiteralPath $d -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+                if ($s) { $size += $s }
+            }
+        }
+    }
+    if ($dirs.Count -eq 0) { Say 'The shader cache is already empty.' 'Green'; return }
+    Say "This deletes the game's shader cache ($(Format-Size $size)). The game rebuilds it; the first load will be slower."
+    if (-not (Ask-YesNo 'Clear it now?')) { return }
+    $failed = $false
+    foreach ($d in $dirs) { try { Remove-Item -LiteralPath $d -Recurse -Force } catch { $failed = $true } }
+    if ($failed) { Say 'Some files were in use and could not be deleted. Restart the PC and try again.' 'Yellow' } else { Say 'Shader cache cleared.' 'Green' }
+}
+
+function Switch-Renderer {
+    if (-not (Get-IniPath)) { Say 'No game settings yet - launch the game once first.' 'Yellow'; return }
+    $cur = Get-IniValue 'renderer_type'
+    if (-not $cur) { $cur = '(game default)' }
+    Say "Current graphics mode: $cur"
+    $def = if ($cur -eq 'Vulkan') { 2 } else { 1 }
+    $c = Ask-Choice 'Switch to which graphics mode?' @('Vulkan', 'DirectX 12', 'DirectX 11 (oldest, most compatible)', 'Cancel') $def
+    if ($c -gt 3) { return }
+    $val = @('Vulkan', 'DirectX12', 'DirectX11')[$c - 1]
+    if (Set-IniValue 'DISPLAY' 'renderer_type' $val) { Say "Graphics mode set to $val. Start the game to try it (original settings saved as $IniName.bak-poe2coach)." 'Green' }
+    else { Say "Couldn't change it automatically. In game: Options > Graphics > Renderer." 'Yellow' }
+}
+
+function Reset-GameSettings {
+    $ini = Get-IniPath
+    if (-not $ini) { Say 'There are no saved settings to reset.' 'Green'; return }
+    if (Test-GameRunning) { Say 'Close the game first, then try again.' 'Yellow'; return }
+    Say 'This resets ALL game settings - graphics, sound, AND keybinds - to defaults.' 'Yellow'
+    if (-not (Ask-YesNo 'Are you sure?' $false)) { return }
+    $keep = "$ini.reset-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+    Move-Item -LiteralPath $ini -Destination $keep
+    Say "Settings reset. Your old settings are saved as $([IO.Path]::GetFileName($keep)) - rename it back to undo." 'Green'
+}
+
+function Test-Network {
+    $bad = $false
+    foreach ($u in 'https://www.pathofexile.com/', 'https://pathofexile2.com/', 'https://store.steampowered.com/') {
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        try { [void](Invoke-WebRequest -UseBasicParsing -Uri $u -Method Head -TimeoutSec 10); Say ("  {0} - OK ({1} ms)" -f $u, $sw.ElapsedMilliseconds) }
+        catch {
+            # Some sites refuse HEAD; any HTTP response still means we reached them.
+            if ($_.Exception.Response) { Say ("  {0} - OK ({1} ms)" -f $u, $sw.ElapsedMilliseconds) } else { Say "  $u - no response" 'Red'; $bad = $true }
+        }
+    }
+    if ($bad) { Say "Some sites didn't answer: check your internet connection, router, or VPN." 'Yellow' }
+    else { Say 'Internet looks fine. If the game still lags, try a different Gateway at the login screen.' 'Green' }
+}
+
+function Invoke-FixAction([string]$action) {
+    switch ($action) {
+        'verify' { Repair-Game }
+        'clear-shaders' { Clear-ShaderCache }
+        'renderer' { Switch-Renderer }
+        'reset-settings' { Reset-GameSettings }
+        'filter' { Install-Filter 'regular' }
+        'build-install' { Install-BuildFromDownloads }
+        'league' { Choose-League }
+        'network' { Test-Network }
+        'status' { Show-Status }
+        'diagnose' { Invoke-Doctor }
+        default { Say "(unknown fix: $action)" 'DarkGray' }
+    }
+}
+
+function Get-TroubleIssues {
+    $list = @()
+    if (-not (Test-Path -LiteralPath $TroubleFile)) { return $list }
+    foreach ($l in Get-Content -LiteralPath $TroubleFile) {
+        $m = [regex]::Match($l, '^== ([a-z0-9-]+) \| (.*)$')
+        if ($m.Success) { $list += [pscustomobject]@{ Id = $m.Groups[1].Value; Title = $m.Groups[2].Value } }
+    }
+    return $list
+}
+
+function Show-Fix([string]$id) {
+    $in = $false
+    $fixes = @()
+    foreach ($l in Get-Content -LiteralPath $TroubleFile) {
+        $m = [regex]::Match($l, '^== ([a-z0-9-]+) \| (.*)$')
+        if ($m.Success) {
+            if ($m.Groups[1].Value -eq $id) { $in = $true; Title $m.Groups[2].Value; continue }
+            if ($in) { break }
+            continue
+        }
+        if (-not $in -or $l -eq '' -or $l.StartsWith('#')) { continue }
+        if ($l.StartsWith('!fix ')) { $fixes += $l.Substring(5); continue }
+        if ($l.StartsWith('[windows] ')) { Say $l.Substring(10); continue }
+        if ($l.StartsWith('[linux] ')) { continue }
+        Say $l
+    }
+    foreach ($f in $fixes) {
+        $parts = $f -split '\|', 2
+        Write-Host ''
+        if (Ask-YesNo $parts[1].Trim()) { Invoke-FixAction $parts[0].Trim() }
+    }
+}
+
+function Invoke-FixMenu {
+    $issues = @(Get-TroubleIssues)
+    if ($issues.Count -eq 0) { Say 'Troubleshooting guide is missing (data\troubleshoot.txt).' 'Red'; return }
+    Title 'Fix a problem'
+    $labels = @($issues | ForEach-Object { $_.Title }) + @('Something else - run diagnostics')
+    $c = Ask-Choice "What's going wrong?" $labels 1
+    if ($c -gt $issues.Count) { Invoke-Doctor; return }
+    Show-Fix $issues[$c - 1].Id
+}
+
+# ---------- diagnostics ----------
+$script:Report = New-Object System.Collections.Generic.List[string]
+function Rep([string]$level, [string]$text) {
+    switch ($level) {
+        'ok' { $tag = '[ OK ]'; $color = 'Green' }
+        'warn' { $tag = '[WARN]'; $color = 'Yellow' }
+        'bad' { $tag = '[FAIL]'; $color = 'Red' }
+        default { $tag = '[INFO]'; $color = 'Gray' }
+    }
+    Write-Host "$tag $text" -ForegroundColor $color
+    $script:Report.Add("$tag $text")
+}
+
+# Last ~30 MB of Client.txt, trimmed to the most recent 3 game sessions.
+function Get-RecentLog {
+    $g = Get-GameDir
+    if (-not $g) { return $null }
+    $log = Join-Path $g 'logs\Client.txt'
+    if (-not (Test-Path -LiteralPath $log)) { return $null }
+    $fs = [IO.File]::Open($log, 'Open', 'Read', 'ReadWrite')
+    try {
+        $max = 30MB
+        if ($fs.Length -gt $max) { [void]$fs.Seek(-$max, 'End') }
+        $sr = New-Object IO.StreamReader($fs)
+        $text = $sr.ReadToEnd()
+    } finally { $fs.Dispose() }
+    $marks = [regex]::Matches($text, '\*\*\*\*\* LOG FILE OPENING \*\*\*\*\*')
+    if ($marks.Count -gt 3) { $text = $text.Substring($marks[$marks.Count - 3].Index) }
+    return $text
+}
+
+function Get-IssueTitle([string]$id) {
+    foreach ($i in Get-TroubleIssues) { if ($i.Id -eq $id) { return $i.Title } }
+    return $id
+}
+
+function Invoke-LogScan {
+    $text = $null
+    try { $text = Get-RecentLog } catch { Rep 'info' "Couldn't read the game log: $($_.Exception.Message)"; return }
+    if ($null -eq $text) { Rep 'info' "No game log yet (the game hasn't run)."; return }
+    try { $patterns = @(Import-Csv -LiteralPath $LogPatFile -Delimiter "`t") }
+    catch { Rep 'info' 'Log check skipped (data\logpatterns.tsv is missing - re-download the tool).'; return }
+    $lines = $text -split "`n"
+    $found = $false
+    foreach ($p in $patterns) {
+        # Count matching LINES, same as the Linux tool.
+        try { $n = @($lines -cmatch $p.pattern).Count } catch { continue }   # case-sensitive, like grep
+        if ($n -eq 0) { continue }
+        $found = $true
+        $where = "-> menu: Fix a problem > $(Get-IssueTitle $p.issue)"
+        switch ($p.level) {
+            'error' { Rep 'bad' "Game log: $($p.message) (seen $n time(s) in recent sessions) $where" }
+            'warn' { Rep 'warn' "Game log: $($p.message) (seen $n time(s)) $where" }
+            default { Rep 'info' "Game log: $($p.message)" }
+        }
+    }
+    if (-not $found) { Rep 'ok' 'Game log: no known problems in the last few sessions.' }
+}
+
+function Invoke-Doctor {
+    $script:Report.Clear()
+    Title 'Diagnostics'
+    $ver = Get-Meta 'version'; $verified = Get-Meta 'data_verified'
+    Rep 'info' "poe2-coach $ver - build list checked for patch $(Get-Meta 'game_patch') on $verified"
+    try { $age = ((Get-Date) - [datetime]::ParseExact($verified, 'yyyy-MM-dd', $null)).Days; if ($age -gt 45) { Rep 'warn' "The build list is $age days old - use 'Update this tool' to get the newest." } } catch {}
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+        Rep 'info' "System: $($os.Caption) ($($os.Version)), PowerShell $($PSVersionTable.PSVersion)"
+    } catch { Rep 'info' "System: Windows, PowerShell $($PSVersionTable.PSVersion)" }
+
+    $steam = Get-SteamPath
+    if ($steam) { Rep 'ok' "Steam: found ($steam)" } else { Rep 'bad' 'Steam: not found. Install Steam first.' }
+    $m = Get-Manifest
+    if ($m) {
+        if ((Get-AcfValue $m 'StateFlags') -eq '4') { Rep 'ok' "Game: installed and up to date (Steam build $(Get-AcfValue $m 'buildid'))" }
+        else { Rep 'warn' 'Game: update in progress or queued - let Steam finish.' }
+        try {
+            $drive = New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($m))
+            if ($drive.AvailableFreeSpace -lt 30GB) { Rep 'warn' "Disk: only $(Format-Size $drive.AvailableFreeSpace) free on $($drive.Name) (patches need ~30 GB)." }
+            else { Rep 'ok' "Disk: $(Format-Size $drive.AvailableFreeSpace) free on $($drive.Name)" }
+        } catch {}
+    } else { Rep 'bad' 'Game: not installed in Steam (menu: Install, update or repair the game).' }
+
+    try {
+        $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
+        if ($cs.TotalPhysicalMemory -lt 15GB) { Rep 'warn' "RAM: $(Format-Size $cs.TotalPhysicalMemory) - the game wants 16 GB; close browsers/Discord while playing." }
+        else { Rep 'ok' "RAM: $(Format-Size $cs.TotalPhysicalMemory)" }
+    } catch {}
+    try {
+        foreach ($g in Get-CimInstance Win32_VideoController -ErrorAction Stop) {
+            if ($g.Name -match 'Basic Display|Remote|Virtual') { continue }
+            $line = "GPU: $($g.Name), driver $($g.DriverVersion)"
+            if ($g.DriverDate) {
+                $days = ((Get-Date) - $g.DriverDate).Days
+                if ($days -gt 180) { Rep 'warn' "$line - driver is $days days old; updating it fixes many crashes." } else { Rep 'ok' "$line ($days days old)" }
+            } else { Rep 'info' $line }
+        }
+    } catch {}
+
+    $docs = Get-GameDocs
+    if (Test-Path -LiteralPath $docs) {
+        $r = Get-IniValue 'renderer_type'; $im = Get-IniValue 'user_input_mode'
+        Rep 'info' "Graphics mode: $(if ($r) { $r } else { 'default' })   Input mode: $(if ($im) { $im } else { 'default' })"
+        $builds = @(Get-ChildItem -LiteralPath (Join-Path $docs 'BuildPlanner') -Filter *.build -ErrorAction SilentlyContinue)
+        $badB = $false
+        foreach ($b in $builds) {
+            try { [void](Get-Content -LiteralPath $b.FullName -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { $badB = $true; Rep 'bad' "Build file is damaged: $($b.Name) - re-download it." }
+        }
+        if ($builds.Count -eq 0) { Rep 'warn' 'Builds: none installed (menu: Pick / change my build).' } elseif (-not $badB) { Rep 'ok' "Builds: $($builds.Count) Build Planner file(s), all readable" }
+        $sel = Get-IniValue 'item_filter'
+        if (-not $sel) { Rep 'warn' 'Loot filter: none selected (menu: Install / update loot filter).' }
+        elseif ($sel -like '*.filter') { if (Test-Path -LiteralPath (Join-Path $docs $sel)) { Rep 'ok' "Loot filter: $sel" } else { Rep 'bad' "Loot filter '$sel' is selected but the file is missing - reinstall it." } }
+        else { Rep 'ok' "Loot filter: online filter you follow ($sel)" }
+    } else { Rep 'warn' 'Game settings folder not created yet - launch the game once.' }
+    if (Test-Path -LiteralPath $LeagueState) { Rep 'info' "League: $(Get-Content -LiteralPath $LeagueState -TotalCount 1)" }
+    if (Test-GameRunning) { Rep 'info' 'The game is running right now.' }
+
+    Invoke-LogScan
+
+    try { [void](Invoke-WebRequest -UseBasicParsing -Uri 'https://www.pathofexile.com/' -Method Head -TimeoutSec 8); Rep 'ok' 'Internet: can reach pathofexile.com' }
+    catch { if ($_.Exception.Response) { Rep 'ok' 'Internet: can reach pathofexile.com' } else { Rep 'warn' "Internet: couldn't reach pathofexile.com (offline, blocked, or the site is down)." } }
+
+    $desk = [Environment]::GetFolderPath('Desktop')
+    if (-not $desk -or -not (Test-Path -LiteralPath $desk)) { $desk = $env:USERPROFILE }
+    $out = Join-Path $desk 'poe2-diagnostics.txt'
+    $lines = @("PoE2 diagnostics - $(Get-Date -Format 'yyyy-MM-dd HH:mm')") + $script:Report
+    # Remove the profile folder in any case and with either slash style. Never replace the bare username:
+    # it can be a short, common string.
+    $prof = ([regex]::Escape($env:USERPROFILE) -replace '\\\\', '[\\/]') + '(?=[\\/]|$|\s|\))'
+    $scrubbed = $lines | ForEach-Object { [regex]::Replace($_, $prof, '%USERPROFILE%', 'IgnoreCase') }
+    try {
+        $scrubbed | Set-Content -LiteralPath $out -Encoding UTF8
+        Write-Host ''
+        Say "Report saved: $out" 'Green'
+        Say 'Send that file to a friend (or paste it to Claude) if you need help. Personal folder names are removed.'
+    } catch { Say "Couldn't save the report: $($_.Exception.Message)" 'Yellow' }
+}
+
+# ---------- updates for this tool ----------
+function Get-RemoteVersion([int]$timeout = 8) {
+    try {
+        $t = (Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/$(Get-RepoSlug)/main/data/meta.txt" -TimeoutSec $timeout).Content
+        $m = [regex]::Match($t, '(?m)^version=([^\r\n]+)')
+        if ($m.Success) { return $m.Groups[1].Value.Trim() }
+    } catch {}
+    return $null
+}
+function Test-VersionNewer([string]$a, [string]$b) {
+    try { return ([version]$a) -gt ([version]$b) } catch { return $false }
+}
+
+function Update-Tool {
+    Title 'Update this tool'
+    $rv = Get-RemoteVersion
+    if (-not $rv) { Say "Couldn't reach GitHub to check for updates. Try again later." 'Yellow'; return }
+    $lv = Get-Meta 'version'
+    if (-not $lv) { Say "Can't tell which version you have (data\meta.txt is missing) - re-download from https://github.com/$(Get-RepoSlug)" 'Yellow'; return }
+    if (-not (Test-VersionNewer $rv $lv)) { Say "You have the latest version ($lv)." 'Green'; return }
+    Say "A newer version is available: $rv (you have $lv)."
+    if (-not (Ask-YesNo 'Download and install it now?')) { return }
+    $tmp = Join-Path $env:TEMP ('poe2-coach-update-' + [guid]::NewGuid().ToString('N'))
+    try {
+        New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+        $zip = Join-Path $tmp 'update.zip'
+        Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/$(Get-RepoSlug)/archive/refs/heads/main.zip" -OutFile $zip -TimeoutSec 120
+        Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $tmp 'new') -Force
+        $src = Get-ChildItem -LiteralPath (Join-Path $tmp 'new') -Directory | Select-Object -First 1
+        if (-not $src -or -not (Test-Path -LiteralPath (Join-Path $src.FullName 'windows\poe2.ps1')) -or -not (Test-Path -LiteralPath (Join-Path $src.FullName 'data\meta.txt'))) { throw 'the download did not look right' }
+        # Back up what we're about to replace, then copy; the script folder goes last. Roll back on any error.
+        $bak = Join-Path $tmp 'backup'
+        New-Item -ItemType Directory -Force -Path $bak | Out-Null
+        $items = @(Get-ChildItem -LiteralPath $src.FullName | Sort-Object { $_.Name -eq 'windows' })
+        foreach ($i in $items) { $cur = Join-Path $Root $i.Name; if (Test-Path -LiteralPath $cur) { Copy-Item -LiteralPath $cur -Destination $bak -Recurse -Force } }
+        try {
+            foreach ($i in $items) { Copy-Item -LiteralPath $i.FullName -Destination $Root -Recurse -Force }
+        } catch {
+            $why = $_.Exception.Message
+            $restored = $true
+            foreach ($b in Get-ChildItem -LiteralPath $bak) {
+                try { Copy-Item -LiteralPath $b.FullName -Destination $Root -Recurse -Force } catch { $restored = $false }
+            }
+            if ($restored) { throw "could not replace files ($why); your old version was restored" }
+            throw "could not replace files ($why) and the old version could not be fully restored - please re-download the tool"
+        }
+        Say "Updated to $rv. Close this window and start the tool again." 'Green'
+    } catch {
+        Say "Update failed: $($_.Exception.Message). You can download it manually from https://github.com/$(Get-RepoSlug)" 'Red'
+    } finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+# Quietly check at most once a day; print a one-line hint.
+function Show-UpdateHint {
+    try {
+        $stamp = Join-Path $StateDir 'last-update-check.txt'
+        if ((Test-Path -LiteralPath $stamp) -and ((Get-Date) - (Get-Item -LiteralPath $stamp).LastWriteTime).TotalHours -lt 24) { return }
+        $rv = Get-RemoteVersion 3
+        if (-not $rv) { return }   # offline: try again next time
+        New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
+        Set-Content -LiteralPath $stamp (Get-Date -Format 'o')
+        $lv = Get-Meta 'version'
+        if ($lv -and $rv -and (Test-VersionNewer $rv $lv)) { Say "A newer version of this tool is available ($rv) - choose 'Update this tool'." 'Yellow' }
+    } catch {}
 }
 
 function Get-Guides { return @(Import-Csv -LiteralPath $GuidesFile -Delimiter "`t") }
@@ -383,38 +755,46 @@ function Run-Wizard {
 }
 
 function Show-Menu {
+    Show-UpdateHint
     while ($true) {
         Title 'Path of Exile 2 helper'
         $c = Ask-Choice 'What do you want to do?' @(
             'Full setup (start here)',
             'Check status',
+            "Something's wrong - fix a problem",
+            'Run diagnostics (report to share)',
             'Pick / change my build',
             'Use a build link from a friend',
             'Install a downloaded build file',
             'Install / update loot filter',
             'Which league should I play?',
             'Launch the game',
-            'Install / update the game (Steam)',
-            'Repair game files (Steam verify)',
+            'Install, update or repair the game (Steam)',
             'In-game cheat sheet',
+            'Update this tool',
             'Exit') 1
-        if ($c -eq 12) { return }
+        if ($c -eq 14) { return }
         try {
             switch ($c) {
                 1 { Run-Wizard }
                 2 { Show-Status }
-                3 { Get-Build }
-                4 { Get-FriendBuild }
-                5 { Install-BuildFromDownloads }
-                6 {
+                3 { Invoke-FixMenu }
+                4 { Invoke-Doctor }
+                5 { Get-Build }
+                6 { Get-FriendBuild }
+                7 { Install-BuildFromDownloads }
+                8 {
                     $l = @('soft', 'regular', 'semi-strict', 'strict')[(Ask-Choice 'How strict? (stricter = hides more)' @('Soft (shows almost everything)', 'Regular (recommended)', 'Semi-strict', 'Strict (later in the game)') 2) - 1]
                     Install-Filter $l
                 }
-                7 { Choose-League }
-                8 { Start-Game }
-                9 { Install-Game }
-                10 { Repair-Game }
-                11 { Show-Tips }
+                9 { Choose-League }
+                10 { Start-Game }
+                11 {
+                    $s = Ask-Choice 'Steam:' @('Install / update the game', 'Repair (verify) game files', 'Back') 1
+                    if ($s -eq 1) { Install-Game } elseif ($s -eq 2) { Repair-Game }
+                }
+                12 { Show-Tips }
+                13 { Update-Tool }
             }
         } catch { Say "Something went wrong: $($_.Exception.Message)" 'Red' }
         Pause-Key
@@ -434,7 +814,15 @@ try {
         'install' { Install-Game }
         'verify'  { Repair-Game }
         'tips'    { Show-Tips }
-        default   { Say 'Commands: menu | setup | status | league | build [file] | friend | filter [level] | launch | install | verify | tips' }
+        'fix'     { Invoke-FixMenu }
+        'doctor'  { Invoke-Doctor }
+        'shaders' { Clear-ShaderCache }
+        'renderer' { Switch-Renderer }
+        'reset-settings' { Reset-GameSettings }
+        'network' { Test-Network }
+        'update-tool' { Update-Tool }
+        'version' { Say "poe2-coach $(Get-Meta 'version')" }
+        default   { Say 'Commands: menu | setup | status | fix | doctor | league | build [file] | friend | filter [level] | launch | install | verify | tips | shaders | renderer | reset-settings | network | update-tool | version' }
     }
 } catch {
     Say "Something went wrong: $($_.Exception.Message)" 'Red'

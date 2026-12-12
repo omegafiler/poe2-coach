@@ -52,6 +52,7 @@ The same flow exists as a standalone menu: `poe2` on Linux, and `PoE2 Setup (Win
 - **Ascendancy** (around level 30+): remind them to do the Trial, then pick the ascendancy named in build.md.
 
 ## Troubleshooting
+- First run `poe2 doctor`. It checks everything and scans the game log; read its report. For symptom-based steps, the shared guide is `data/troubleshoot.txt`. One-click fixes: `poe2 shaders | renderer | reset-settings | network | verify`.
 - Build doesn't show in the planner: restart the game, then run `poe2 build list`.
 - Filter is missing from the dropdown: run `poe2 paths` to confirm the game folder, then re-run `poe2 filter`.
 - Game crashes or acts strangely after an update: run `poe2 verify`.
