@@ -7,9 +7,16 @@ First time in game:
      (SSF characters cannot party up). Everyone in your group must be in
      the same league to play together.
   2. Esc > Options > Game > Item Filter: make sure NeverSink is selected.
-  3. Press P > click the Build Planner icon (top-left) > pick your build.
+  3. Open the Passive Skill Tree (keyboard: P; controller: Menu/Start
+     button > Passive Skills - you may need to reach level 2 first),
+     then click the Build Planner icon (top-left) > pick your build.
      Take the BLUE passive nodes. Use the gems it lists.
      If there are "SSF" and "Imported" versions, pick SSF (no trading needed).
+
+Playing with friends:
+  - You can party up from level 1 (social menu). You can only travel to
+    zones YOUR character has reached, so play the story together or meet
+    at a zone everyone has unlocked.
 
 While playing:
   - Follow the quest tracker (top right) to know where to go.

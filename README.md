@@ -4,10 +4,11 @@ Low-effort Path of Exile 2 setup for **Windows and Linux** (Steam). No Claude ne
 
 It walks you through:
 1. checking that the game is installed and updated (it can tell Steam to install, update or repair it)
-2. **picking a class** with 3 questions and recommending one beginner-friendly patch 1.0 build
-3. opening the build guide, then **auto-installing the Build Planner file** as soon as you download it, so the game highlights which passives to take, which gems to use and what gear stats to look for
-4. installing the **NeverSink loot filter** and pre-selecting it
-5. launching the game and showing an in-game cheat sheet
+2. **which league** (game mode) to play so you can party with friends
+3. **picking a class** with 3 questions and recommending one beginner-friendly patch 1.0 build, or **using a build link a friend sent**
+4. opening the build guide, then **auto-installing the Build Planner file** as soon as you download it, so the game highlights which passives to take, which gems to use and what gear stats to look for
+5. installing the **NeverSink loot filter** and pre-selecting it
+6. launching the game and showing an in-game cheat sheet
 
 ## Windows
 1. Download this repo: green **Code** button → **Download ZIP**. Extract it anywhere.
@@ -20,7 +21,9 @@ git clone https://github.com/omegafiler/poe2-coach ~/projects/poe2-coach
 ~/projects/poe2-coach/install.sh     # puts `poe2` in ~/.local/bin (+ Claude skill if you use Claude Code)
 poe2                                  # menu -> 1) Full setup
 ```
-Other commands: `poe2 status | setup | build choose | build install [zip] | filter [level] | launch | verify | tips | paths`
+Other commands: `poe2 status | setup | league | build choose | build friend | build install [zip] | filter [level] | launch | verify | tips | paths`
+
+Works with native, Flatpak and Snap Steam, and with Steam libraries on other drives. Needs `curl` and `unzip`, which most distros include.
 
 ## Which league?
 Make your character in **Conquerors of Wraeclast**, the normal 1.0 league. Don't use Hardcore (a death deletes your character) or Solo Self-Found (SSF characters can't party). Everyone in the group must be in the same league.
@@ -41,4 +44,9 @@ Recommended builds live in `data/guides.tsv` (tab-separated: style, focus, butto
 - Windows: `Documents\My Games\Path of Exile 2\` (`BuildPlanner\` inside)
 - Linux (Proton): `~/.local/share/Steam/steamapps/compatdata/2694490/pfx/drive_c/users/steamuser/Documents/My Games/Path of Exile 2/`
 
-To override detection, set `POE2_DOCS` and `POE2_DOWNLOADS`.
+To override detection, set `POE2_STEAM`, `POE2_DOCS` and `POE2_DOWNLOADS`.
+
+## Troubleshooting
+- **Build doesn't show in the Build Planner:** restart the game. Then check **Check status** in the menu, which lists the installed build files.
+- **The filter isn't selected:** in game, go to Options > Game > Item Filter and pick NeverSink. The tool saves your original settings as `poe2_production_Config.ini.bak-poe2coach`.
+- **Linux, "settings folder doesn't exist yet":** launch the game once, then run the tool again. A build you downloaded earlier is installed automatically.
