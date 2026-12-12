@@ -1,37 +1,44 @@
 # poe2-coach
 
-Low-effort Path of Exile 2 setup for Linux (Steam + Proton), plus a Claude Code skill that walks a casual player through it and answers in-game questions.
+Low-effort Path of Exile 2 setup for **Windows and Linux** (Steam). No Claude needed. An optional Claude Code skill adds a coach that answers in-game questions.
 
-## Install
+It walks you through:
+1. checking that the game is installed and updated (it can tell Steam to install, update or repair it)
+2. **picking a class** with 3 questions and recommending one beginner-friendly patch 1.0 build
+3. opening the build guide, then **auto-installing the Build Planner file** as soon as you download it, so the game highlights which passives to take, which gems to use and what gear stats to look for
+4. installing the **NeverSink loot filter** and pre-selecting it
+5. launching the game and showing an in-game cheat sheet
+
+## Windows
+1. Download this repo: green **Code** button → **Download ZIP**. Extract it anywhere.
+2. Double-click **`PoE2 Setup (Windows).bat`** → choose **1) Full setup**.
+   If Windows SmartScreen warns you, click **More info → Run anyway**. The script only touches your PoE2 folders.
+
+## Linux
 ```bash
-git clone <this repo> ~/projects/poe2-coach
-~/projects/poe2-coach/install.sh
+git clone https://github.com/omegafiler/poe2-coach ~/projects/poe2-coach
+~/projects/poe2-coach/install.sh     # puts `poe2` in ~/.local/bin (+ Claude skill if you use Claude Code)
+poe2                                  # menu -> 1) Full setup
 ```
-This links `poe2` into `~/.local/bin` and the skill into `~/.claude/skills/poe2`. Your personal build notes live in `~/.config/poe2-coach/build.md` and are not stored in git.
+Other commands: `poe2 status | setup | build choose | build install [zip] | filter [level] | launch | verify | tips | paths`
 
-## Use
-In Claude Code, type **`/poe2`**. It checks your install and helps you pick a class with a few questions. Then it finds a patch-1.0 guide, installs the Build Planner file and the loot filter, and launches the game.
-
-CLI on its own:
-```
-poe2 status                 install/update progress, builds, filters
-poe2 install | verify       Steam install/update, or verify files
-poe2 launch                 start the game
-poe2 filter [level]         NeverSink filter from GitHub (soft|regular|semi-strict|strict|very-strict)
-poe2 build open <url>       open a guide; auto-install the Build Planner zip you download
-poe2 build install [file]   install a downloaded .zip/.build (default: newest in ~/Downloads)
-poe2 build watch | list | remove <name>
-poe2 paths
-```
+## Which league?
+Make your character in **Conquerors of Wraeclast**, the normal 1.0 league. Don't use Hardcore (a death deletes your character) or Solo Self-Found (SSF characters can't party). Everyone in the group must be in the same league.
 
 ## What's automated and what isn't
 | Step | Automated? |
 |---|---|
-| Install/update/verify via Steam, launch | yes (`steam://` URLs) |
-| Loot filter download + pre-select | yes (NeverSink GitHub; sets `item_filter=` in config while game is closed, with a backup) |
-| Build Planner file install | yes, as soon as the zip is downloaded |
-| Clicking "Build Planner Export" on Mobalytics | no. There's no public API, so you click once |
-| Picking class/build | guided by the `/poe2` skill |
-| Playing the game | **no, on purpose.** Bots and macros break GGG's ToS and get accounts banned |
+| Install / update / verify / launch through Steam | yes |
+| Loot filter: download and pre-select | yes (NeverSink's GitHub; sets `item_filter=` in the game config while the game is closed, after saving a backup) |
+| Build Planner file install | yes, as soon as the download lands in your Downloads folder |
+| Clicking "Build Planner Export" on Mobalytics | **no.** The site has no public download link, so you click once |
+| Playing the game | **no, on purpose.** Bots and macros break GGG's terms and get accounts banned |
 
-Game data folder (Proton): `~/.local/share/Steam/steamapps/compatdata/2694490/pfx/drive_c/users/steamuser/Documents/My Games/Path of Exile 2/`
+## Updating the build list
+Recommended builds live in `data/guides.tsv` (tab-separated: style, focus, buttons, class, ascendancy, build, ease, url, why). Rows are ordered easiest-first, and ties go to the earlier row. Re-check the list after big patches.
+
+## Game folders
+- Windows: `Documents\My Games\Path of Exile 2\` (`BuildPlanner\` inside)
+- Linux (Proton): `~/.local/share/Steam/steamapps/compatdata/2694490/pfx/drive_c/users/steamuser/Documents/My Games/Path of Exile 2/`
+
+To override detection, set `POE2_DOCS` and `POE2_DOWNLOADS`.

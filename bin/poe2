@@ -7,6 +7,8 @@ set -euo pipefail
 APPID=2694490
 FILTER_REPO="NeverSinkDev/NeverSink-Filter-for-PoE2"
 STATE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/poe2-coach"
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+GUIDES="$ROOT/data/guides.tsv"; TIPS="$ROOT/data/tips.txt"
 DL_DIR="${POE2_DOWNLOADS:-$HOME/Downloads}"
 
 die() { echo "error: $*" >&2; exit 1; }
@@ -95,7 +97,8 @@ cmd_filter() {
   esac
   need_docs
   local file="NeverSink's filter 2 - $name.filter"
-  local url="https://raw.githubusercontent.com/$FILTER_REPO/main/$(printf '%s' "$file" | jq -sRr @uri)"
+  local enc="${file// /%20}"; enc="${enc//\'/%27}"
+  local url="https://raw.githubusercontent.com/$FILTER_REPO/main/$enc"
   say "Downloading $file …"
   curl -fsSL "$url" -o "$D/$file.tmp" || die "download failed: $url"
   head -c 2000 "$D/$file.tmp" | grep -q 'NeverSink' || { rm -f "$D/$file.tmp"; die "downloaded file doesn't look like a NeverSink filter"; }
@@ -177,8 +180,99 @@ cmd_build_list()   { need_docs; ls -1 "$D/BuildPlanner" 2>/dev/null || true; }
 cmd_build_remove() { need_docs; [ $# -ge 1 ] || die "usage: poe2 build remove <name-substring>"
   local f; for f in "$D/BuildPlanner"/*"$1"*; do [ -f "$f" ] && rm -v "$f"; done; }
 
+
+# ---------- interactive (no Claude needed) ----------
+ask_choice() {  # ask_choice "question" default opt1 opt2 ...  -> echoes number
+  local q="$1" def="$2"; shift 2; local n=$# i a
+  printf '\n\033[33m%s\033[0m\n' "$q" >&2
+  i=1; for o in "$@"; do printf '  %d) %s\n' "$i" "$o" >&2; i=$((i+1)); done
+  while :; do
+    read -r -p "Choose 1-$n [default $def]: " a </dev/tty; a="${a:-$def}"
+    [[ "$a" =~ ^[0-9]+$ ]] && [ "$a" -ge 1 ] && [ "$a" -le "$n" ] && { echo "$a"; return; }
+    echo "Please type one of the numbers." >&2
+  done
+}
+ask_yn() {  # ask_yn "question" [y|n]
+  local def="${2:-y}" a; read -r -p "$1 [$( [ "$def" = y ] && echo Y/n || echo y/N )] " a </dev/tty
+  a="${a:-$def}"; [[ "${a,,}" == y* ]]
+}
+title() { printf '\n\033[36m== %s ==\033[0m\n' "$*"; }
+
+pick_build() {  # sets PICK (a TSV line)
+  title "Pick your class"; say "Three quick questions. Defaults are the easiest options."
+  local s f b styles=(melee ranged caster minion) focuses=(tanky fast) btns=(few some)
+  s=${styles[$(( $(ask_choice "How do you want to fight?" 1 "Up close (melee weapons)" "From range (bow / crossbow)" "Spells (caster)" "Pets fight for me (minions)") - 1 ))]}
+  f=${focuses[$(( $(ask_choice "What matters more?" 1 "Hard to kill (recommended)" "Kills things fast") - 1 ))]}
+  b=${btns[$(( $(ask_choice "How many skill buttons are OK?" 1 "1-2, keep it simple (recommended)" "3-4 is fine") - 1 ))]}
+  PICK=$(awk -F'\t' -v s="$s" -v f="$f" -v b="$b" 'NR>1 { sc=($1==s)*10+($2==f)*2+($3==b)*2+($7=="Easy"); if (sc>best) {best=sc; line=$0} } END {print line}' "$GUIDES")
+  while :; do
+    IFS=$'\t' read -r _ _ _ cls asc name ease url why <<<"$PICK"
+    printf '\n\033[32mRecommended: %s -> %s\033[0m\n  Build: %s   (difficulty: %s)\n  Why:   %s\n' "$cls" "$asc" "$name" "$ease" "$why"
+    case $(ask_choice "Use this build?" 1 "Yes" "Show me all builds" "Back") in
+      1) return 0 ;; 3) return 1 ;;
+    esac
+    local labels=(); while IFS=$'\t' read -r _ _ _ c a n e _; do labels+=("$c / $a - $n [$e]"); done < <(tail -n +2 "$GUIDES")
+    PICK=$(sed -n "$(( $(ask_choice "All builds:" 1 "${labels[@]}") + 1 ))p" "$GUIDES")
+  done
+}
+
+cmd_build_choose() {
+  pick_build || return 0
+  IFS=$'\t' read -r _ _ _ cls asc name ease url why <<<"$PICK"
+  mkdir -p "$STATE_DIR"
+  { echo "# My PoE2 build"; echo "- Build: $name"; echo "- Class / ascendancy: $cls -> $asc"; echo "- Guide link: $url"; echo "- Chosen: $(date +%F)"; } > "$STATE_DIR/build.md"
+  title "Get the build guide into the game"
+  say "1. Your browser will open the guide."
+  say "2. On the page, find 'Build Planner Export' (right side) and click download."
+  say "3. Come back here - it installs automatically."
+  read -r -p "Press Enter to open the guide..." </dev/tty
+  cmd_build_open "$url" 900 || say "You can install it later: poe2 build install"
+  say "(If the guide page is gone, browse https://mobalytics.gg/poe-2/builds for a '1.0' $asc build.)"
+}
+
+cmd_tips() { title "Cheat sheet"; cat "$TIPS"; }
+
+cmd_setup() {
+  title "Path of Exile 2 - easy setup"; say "This sets up everything so you can just play. About 5 minutes."
+  if [ -z "$(manifest || true)" ]; then
+    say "Path of Exile 2 is not installed in Steam yet."
+    ask_yn "Open Steam to install it now? (setup continues while it downloads)" && cmd_install
+  else cmd_status; fi
+  if [ -f "$STATE_DIR/build.md" ] && grep -q '^- Build: [^(]' "$STATE_DIR/build.md" && ! ask_yn $'\nYou already picked a build. Pick a different one?' n; then
+    say "Keeping your current build."
+  else cmd_build_choose; fi
+  title "Loot filter"; say "Makes good drops stand out and hides junk."
+  if ask_yn "Install the NeverSink loot filter (regular strictness)?"; then
+    if [ -n "$(game_docs || true)" ]; then cmd_filter regular
+    else say "The game folder doesn't exist until the game runs once. After first launch, run: poe2 filter"; fi
+  fi
+  cmd_tips
+  [ -n "$(manifest || true)" ] && ask_yn $'\nLaunch the game now?' && cmd_launch
+  say $'\nAll set. Run poe2 again any time for status, a new build, or the cheat sheet.'
+}
+
+cmd_menu() {
+  while :; do
+    title "Path of Exile 2 helper"
+    local c; c=$(ask_choice "What do you want to do?" 1 "Full setup (start here)" "Check status" "Pick / change my build" \
+      "Install a downloaded build file" "Install / update loot filter" "Launch the game" "Install / update the game (Steam)" \
+      "Repair game files (Steam verify)" "In-game cheat sheet" "Exit")
+    ( set +e
+      case $c in
+        1) cmd_setup ;; 2) cmd_status ;; 3) cmd_build_choose ;; 4) cmd_build_install ;;
+        5) cmd_filter "$(sed -n "$(ask_choice 'How strict? (stricter = hides more)' 2 'Soft' 'Regular (recommended)' 'Semi-strict' 'Strict (later in the game)')p" <<<$'soft\nregular\nsemi-strict\nstrict')" ;;
+        6) cmd_launch ;; 7) cmd_install ;; 8) cmd_verify ;; 9) cmd_tips ;; 10) exit 99 ;;
+      esac ) ; [ $? -eq 99 ] && return 0
+    read -r -p "Press Enter to continue..." </dev/tty
+  done
+}
+
 cmd_help() { cat <<'EOF'
 poe2 — Path of Exile 2 setup helper (Linux / Steam / Proton)
+
+  poe2                        interactive menu (start here)
+  poe2 setup                  guided setup: class picker, build guide, loot filter, launch
+  poe2 tips                   in-game cheat sheet
 
   poe2 status                 install/update progress, builds, filters
   poe2 install | verify       ask Steam to install/update, or verify files
@@ -187,6 +281,7 @@ poe2 — Path of Exile 2 setup helper (Linux / Steam / Proton)
   poe2 build open <url>       open a build guide; auto-install the Build Planner file you download
   poe2 build install [file]   install a downloaded .zip/.build (default: newest in ~/Downloads)
   poe2 build watch [secs]     wait for a Build Planner download and install it
+  poe2 build choose            class picker -> opens guide -> auto-installs
   poe2 build list | remove <name>
   poe2 paths                  show detected folders
 
@@ -194,7 +289,10 @@ Env: POE2_DOCS (game data folder), POE2_DOWNLOADS (default ~/Downloads)
 EOF
 }
 
-case "${1:-help}" in
+case "${1:-menu}" in
+  menu) cmd_menu ;;
+  setup) cmd_setup ;;
+  tips) cmd_tips ;;
   status) cmd_status ;;
   paths) cmd_paths ;;
   install|update) cmd_install ;;
@@ -203,7 +301,7 @@ case "${1:-help}" in
   filter) shift; cmd_filter "$@" ;;
   build) shift; sub="${1:-list}"; shift || true
     case "$sub" in
-      install) cmd_build_install "$@";; watch) cmd_build_watch "$@";; open) cmd_build_open "$@";;
+      choose|pick) cmd_build_choose;; install) cmd_build_install "$@";; watch) cmd_build_watch "$@";; open) cmd_build_open "$@";;
       list) cmd_build_list;; remove|rm) cmd_build_remove "$@";; *) die "unknown: build $sub";;
     esac ;;
   help|-h|--help) cmd_help ;;

@@ -1,0 +1,25 @@
+IN-GAME CHEAT SHEET
+-------------------
+First time in game:
+  1. Create a character of the class you picked, in the
+     "Conquerors of Wraeclast" league (the normal 1.0 league).
+     NOT Hardcore (death deletes the character) and NOT Solo Self-Found
+     (SSF characters cannot party up). Everyone in your group must be in
+     the same league to play together.
+  2. Esc > Options > Game > Item Filter: make sure NeverSink is selected.
+  3. Press P > click the Build Planner icon (top-left) > pick your build.
+     Take the BLUE passive nodes. Use the gems it lists.
+     If there are "SSF" and "Imported" versions, pick SSF (no trading needed).
+
+While playing:
+  - Follow the quest tracker (top right) to know where to go.
+  - Loud/highlighted drops = worth picking up. Quiet/small = ignore.
+  - Better item? Hover it: more life, armour/evasion, resistances, or your
+    weapon's damage = wear it. The Build Planner shows wanted stats when you
+    hover a gear slot.
+  - Dying a lot? Check resistances (C key, character sheet). Aim for 75%
+    fire/cold/lightning by the end of the story. Use flasks. Dodge roll = Space.
+  - Orbs: use Transmutation/Augmentation on your weapon while leveling.
+    Do NOT spend Divine Orbs. Ask an experienced friend about the rest.
+  - Around level 30+, do the Trial to unlock your ascendancy and pick the
+    one your build names.

@@ -37,6 +37,12 @@ Do the steps in order and skip any that are already done. After each step, say w
    2. Esc → Options → Game → Item Filter: confirm NeverSink.
    3. P → Build Planner icon (top-left) → pick the build. Take the blue nodes; use the gems it lists.
 
+## League / game mode
+Recommend the current softcore trade league (1.0: **Conquerors of Wraeclast**). Not Hardcore (death = character gone), not SSF (can't party). Friends must be in the same league to group. The "SSF" Build Planner file is still fine to use in the trade league; it only changes gear advice.
+
+## Without Claude
+The same flow exists as a standalone menu: `poe2` on Linux, and `PoE2 Setup (Windows).bat` (runs `windows/poe2.ps1`) on Windows. Both read `data/guides.tsv` and `data/tips.txt`. Keep those two files current when builds change.
+
 ## In-game questions
 - **"Is this item good?"** Have them hover the item, press **Ctrl+C**, and paste it here. Compare it to the gear priorities in build.md, then answer equip / sell / stash. While leveling, more life, armour or resistances plus the build's damage stat means wear it.
 - **"Which passive/gem?"** Point them to the blue nodes (P → Build Planner). Without the planner, use the guide's leveling section for their level.
