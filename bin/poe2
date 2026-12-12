@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+# poe2 — Path of Exile 2 setup helper for Linux (Steam + Proton).
+# Does the boring parts: install/update check, loot filter, Build Planner files, launch.
+# It never touches gameplay (no bots/macros) — that would break GGG's terms of service.
+set -euo pipefail
+
+APPID=2694490
+FILTER_REPO="NeverSinkDev/NeverSink-Filter-for-PoE2"
+STATE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/poe2-coach"
+DL_DIR="${POE2_DOWNLOADS:-$HOME/Downloads}"
+
+die() { echo "error: $*" >&2; exit 1; }
+say() { printf '%s\n' "$*"; }
+
+# ---------- discovery ----------
+steam_roots() {
+  for r in "$HOME/.local/share/Steam" "$HOME/.steam/steam" \
+           "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam"; do
+    [ -d "$r/steamapps" ] && readlink -f "$r"
+  done | sort -u
+}
+library_dirs() {
+  local r
+  for r in $(steam_roots); do
+    echo "$r"
+    [ -f "$r/steamapps/libraryfolders.vdf" ] &&
+      grep -oP '"path"\s+"\K[^"]+' "$r/steamapps/libraryfolders.vdf"
+  done | sort -u
+}
+manifest() {
+  local l
+  for l in $(library_dirs); do
+    [ -f "$l/steamapps/appmanifest_$APPID.acf" ] && { echo "$l/steamapps/appmanifest_$APPID.acf"; return; }
+  done
+}
+game_docs() {
+  [ -n "${POE2_DOCS:-}" ] && { echo "$POE2_DOCS"; return; }
+  local l d
+  for l in $(library_dirs); do
+    d="$l/steamapps/compatdata/$APPID/pfx/drive_c/users/steamuser/Documents/My Games/Path of Exile 2"
+    [ -d "$d" ] && { echo "$d"; return; }
+  done
+}
+acf() { grep -oP "\"$1\"\s+\"\K[^\"]*" "$(manifest)" 2>/dev/null | head -1; }
+game_running() { pgrep -f 'PathOfExile' >/dev/null 2>&1; }
+need_docs() {
+  D="$(game_docs)"
+  [ -n "$D" ] || die "game data folder not found. Launch the game once (poe2 launch) so Proton creates it, or set POE2_DOCS."
+}
+
+# ---------- commands ----------
+cmd_paths() {
+  say "steam libraries: $(library_dirs | tr '\n' ' ')"
+  say "manifest:        $(manifest || true)"
+  say "game data:       $(game_docs || true)"
+  say "state:           $STATE_DIR"
+}
+
+cmd_status() {
+  local m; m="$(manifest || true)"
+  if [ -z "$m" ]; then
+    say "install:   NOT INSTALLED  (run: poe2 install)"
+  else
+    local flags d t; flags="$(acf StateFlags)"; d="$(acf BytesDownloaded)"; t="$(acf BytesToDownload)"
+    if [ "$flags" = 4 ]; then say "install:   ready (build $(acf buildid))"
+    elif [ -n "$t" ] && [ "$t" != 0 ]; then
+      say "install:   downloading $((d/1024**3))/$((t/1024**3)) GB ($((100*d/t))%)  [steam state $flags]"
+    else say "install:   updating / queued  [steam state $flags]"; fi
+  fi
+  say "running:   $(game_running && echo yes || echo no)"
+  local D; D="$(game_docs || true)"
+  if [ -z "$D" ]; then say "game data: not created yet (launch the game once)"; return; fi
+  local planner filters online sel
+  planner=$(ls -1 "$D/BuildPlanner" 2>/dev/null | grep -c . || true)
+  filters=$(ls -1 "$D"/*.filter 2>/dev/null | grep -c . || true)
+  online=$(ls -1 "$D/OnlineFilters" 2>/dev/null | grep -c . || true)
+  sel=$(grep -oP '^item_filter=\K.*' "$D/poe2_production_Config.ini" 2>/dev/null || true)
+  say "builds:    $planner Build Planner file(s)"; ls -1 "$D/BuildPlanner" 2>/dev/null | sed 's/^/             - /'
+  say "filters:   $filters local, $online followed online; selected in game: ${sel:-(none)}"
+  [ -f "$STATE_DIR/build.md" ] && say "my build:  $(grep -m1 -oP '^- Build: \K.*' "$STATE_DIR/build.md" || echo see $STATE_DIR/build.md)"
+  return 0
+}
+
+cmd_install() { say "Asking Steam to install/update PoE2…"; steam "steam://install/$APPID" >/dev/null 2>&1 & disown; }
+cmd_verify()  { say "Asking Steam to verify game files…";   steam "steam://validate/$APPID" >/dev/null 2>&1 & disown; }
+cmd_launch()  { game_running && { say "Already running."; return; }; say "Launching PoE2 via Steam…"; steam "steam://rungameid/$APPID" >/dev/null 2>&1 & disown; }
+
+# filter: download NeverSink's filter from GitHub into the game folder and select it.
+cmd_filter() {
+  local lvl="${1:-regular}" name
+  case "$lvl" in
+    soft|0) name="0-SOFT";; regular|1) name="1-REGULAR";; semi|semi-strict|2) name="2-SEMI-STRICT";;
+    strict|3) name="3-STRICT";; very|very-strict|4) name="4-VERY-STRICT";;
+    *) die "levels: soft | regular | semi-strict | strict | very-strict";;
+  esac
+  need_docs
+  local file="NeverSink's filter 2 - $name.filter"
+  local url="https://raw.githubusercontent.com/$FILTER_REPO/main/$(printf '%s' "$file" | jq -sRr @uri)"
+  say "Downloading $file …"
+  curl -fsSL "$url" -o "$D/$file.tmp" || die "download failed: $url"
+  head -c 2000 "$D/$file.tmp" | grep -q 'NeverSink' || { rm -f "$D/$file.tmp"; die "downloaded file doesn't look like a NeverSink filter"; }
+  mv -f "$D/$file.tmp" "$D/$file"
+  say "Saved to game folder."
+  cmd_select_filter "$file"
+}
+
+# Best-effort: write item_filter= into the game's config so it's pre-selected. Game must be closed.
+cmd_select_filter() {
+  local file="$1"; need_docs
+  local ini="$D/poe2_production_Config.ini"
+  if game_running; then say "Game is running: select it in Esc → Options → Game → Item Filter → '${file%.filter}'."; return; fi
+  [ -f "$ini" ] || { say "No config yet; select it in game: Options → Game → Item Filter."; return; }
+  cp -f "$ini" "$ini.bak-poe2coach"
+  if grep -q '^item_filter=' "$ini"; then
+    FILE="$file" perl -i -pe 's/^item_filter=.*/item_filter=$ENV{FILE}/' "$ini"
+  else
+    FILE="$file" perl -i -pe 'if (/^\[UI\]/) { $_ .= "item_filter=$ENV{FILE}\n" }' "$ini"
+  fi
+  say "Pre-selected '${file%.filter}' in game config (backup: poe2_production_Config.ini.bak-poe2coach)."
+  say "First launch: confirm it under Esc → Options → Game → Item Filter."
+}
+
+# build install [zip|.build ...]  — default: newest .zip in Downloads
+cmd_build_install() {
+  need_docs
+  local dest="$D/BuildPlanner"; mkdir -p "$dest"
+  if [ $# -eq 0 ]; then
+    local f; f=$(ls -t "$DL_DIR"/*.zip "$DL_DIR"/*.build 2>/dev/null | head -1 || true)
+    [ -n "$f" ] || die "nothing to install in $DL_DIR"
+    set -- "$f"
+  fi
+  local f n
+  for f in "$@"; do
+    case "$f" in
+      *.zip)
+        n=$(unzip -Z1 "$f" | grep -c '\.build$' || true)
+        [ "$n" -gt 0 ] || die "$f has no .build files — is it a Build Planner export?"
+        say "Installing $n build file(s) from $(basename "$f")"
+        unzip -o -j -q "$f" '*.build' -d "$dest" ;;
+      *.build) say "Installing $(basename "$f")"; cp -f "$f" "$dest/" ;;
+      *) die "unsupported file: $f (want .zip or .build)";;
+    esac
+  done
+  say "BuildPlanner now has:"; ls -1 "$dest" | sed 's/^/  - /'
+  say "In game: P → Build Planner icon (top-left) → pick it. Restart the game if it's missing."
+}
+
+# build watch [timeout_s] — wait for a new Build Planner zip in Downloads, then install it.
+cmd_build_watch() {
+  local timeout="${1:-600}" start f
+  start=$(date +%s)
+  say "Watching $DL_DIR for a Build Planner download (up to ${timeout}s)…"
+  while [ $(( $(date +%s) - start )) -lt "$timeout" ]; do
+    for f in "$DL_DIR"/*.zip "$DL_DIR"/*.build; do
+      [ -f "$f" ] || continue
+      [ "$(stat -c %Y "$f")" -ge "$start" ] || continue
+      ls "$f".part "$f".crdownload >/dev/null 2>&1 && continue   # still downloading
+      sleep 1
+      if [[ "$f" == *.zip ]] && ! unzip -Z1 "$f" 2>/dev/null | grep -q '\.build$'; then continue; fi
+      cmd_build_install "$f"; return 0
+    done
+    sleep 2
+  done
+  die "no build download seen. Download it, then run: poe2 build install"
+}
+
+# build open <guide-url> — open the guide and auto-install whatever gets downloaded.
+cmd_build_open() {
+  [ $# -ge 1 ] || die "usage: poe2 build open <mobalytics-guide-url>"
+  case "$1" in https://mobalytics.gg/*|https://*.mobalytics.gg/*) ;; *) say "(warning: not a mobalytics.gg URL)";; esac
+  xdg-open "$1" >/dev/null 2>&1 &
+  say "Opened the guide. Click 'Build Planner Export' / download on the page."
+  cmd_build_watch "${2:-600}"
+}
+
+cmd_build_list()   { need_docs; ls -1 "$D/BuildPlanner" 2>/dev/null || true; }
+cmd_build_remove() { need_docs; [ $# -ge 1 ] || die "usage: poe2 build remove <name-substring>"
+  local f; for f in "$D/BuildPlanner"/*"$1"*; do [ -f "$f" ] && rm -v "$f"; done; }
+
+cmd_help() { cat <<'EOF'
+poe2 — Path of Exile 2 setup helper (Linux / Steam / Proton)
+
+  poe2 status                 install/update progress, builds, filters
+  poe2 install | verify       ask Steam to install/update, or verify files
+  poe2 launch                 start the game
+  poe2 filter [level]         download NeverSink filter (default: regular) and pre-select it
+  poe2 build open <url>       open a build guide; auto-install the Build Planner file you download
+  poe2 build install [file]   install a downloaded .zip/.build (default: newest in ~/Downloads)
+  poe2 build watch [secs]     wait for a Build Planner download and install it
+  poe2 build list | remove <name>
+  poe2 paths                  show detected folders
+
+Env: POE2_DOCS (game data folder), POE2_DOWNLOADS (default ~/Downloads)
+EOF
+}
+
+case "${1:-help}" in
+  status) cmd_status ;;
+  paths) cmd_paths ;;
+  install|update) cmd_install ;;
+  verify) cmd_verify ;;
+  launch|play) cmd_launch ;;
+  filter) shift; cmd_filter "$@" ;;
+  build) shift; sub="${1:-list}"; shift || true
+    case "$sub" in
+      install) cmd_build_install "$@";; watch) cmd_build_watch "$@";; open) cmd_build_open "$@";;
+      list) cmd_build_list;; remove|rm) cmd_build_remove "$@";; *) die "unknown: build $sub";;
+    esac ;;
+  help|-h|--help) cmd_help ;;
+  *) cmd_help; exit 1 ;;
+esac
