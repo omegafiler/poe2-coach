@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.2 - 2026-12-12
+- Clearer about the Claude coach: it's a chat window you use next to the game (alt-tab or second screen), not something inside the game. New README section, and the `/poe2` walkthrough now explains this at the start and at launch, including how to paste items with Ctrl+C.
+- Walkthrough mentions where the Passive Skill Tree / Build Planner is on a controller, not just the P key.
+
 ## 1.1.1 - 2026-12-12
 - Safer updates: "Update this tool" now installs the tagged release (`v1.1.1` etc.) and checks the version before replacing anything, instead of taking whatever is on `main`.
 - Linux: `build remove` only touches `.build` files, rejects wildcards and asks before deleting several files.
