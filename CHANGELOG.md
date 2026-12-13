@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.1.1 - 2026-12-12
+- Safer updates: "Update this tool" now installs the tagged release (`v1.1.1` etc.) and checks the version before replacing anything, instead of taking whatever is on `main`.
+- Linux: `build remove` only touches `.build` files, rejects wildcards and asks before deleting several files.
+- Build install (both): builds with the same name in different folders of a zip are all kept ("SSF - Titan.build", "Trade - Titan.build") instead of overwriting each other; installed files always end in `.build`.
+- Linux: "Install a downloaded build file" skips unrelated zips, picks the newest Build Planner download, and stops with a clear message if that download is incomplete; large zips and `.ZIP`/`.BUILD` names work.
+- Linux: dragged-in paths with quotes or `%27`-style codes work for a friend's build.
+- Linux: settings edits and the diagnostics report are written safely (no half-written file) and say clearly if `perl` is missing.
+- Network test shows the HTTP status and reports server errors (e.g. maintenance) instead of "OK".
+- Windows: the `POE2_STEAM` override now works, as the README says.
+- Windows launcher returns exit code 1 when something fails (tested on Windows 11, PowerShell 5.1).
+- Build install (both): Mac metadata files (`__MACOSX`, `._name`) in zips are ignored; the SSF tip spots names like `Titan (SSF)`.
+- Repo: personal names removed from the files and from the git history.
+
 ## 1.1.0 - 2026-12-12
 - New: **Fix a problem**. Pick what's wrong (crashes, stutter, lag, controller, build, filter, can't join friends, updates, sound) and get plain steps plus one-click fixes.
 - New: **Diagnostics**. Checks Steam, the game, disk, RAM, graphics driver, settings, builds and filter, and scans the game's log for known errors. Saves `poe2-diagnostics.txt` to your Desktop with personal folder names removed.

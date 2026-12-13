@@ -13,7 +13,7 @@ It walks you through:
 When something goes wrong:
 - **Fix a problem:** pick the symptom (crashes, stutter, lag, controller, build missing, filter, can't join friends...). You get plain steps and one-click fixes: repair game files, clear shader cache, switch graphics mode, reset settings, network test.
 - **Diagnostics:** checks everything and reads the game's own log for known errors. It saves `poe2-diagnostics.txt` on your Desktop to send to a friend. Personal folder names are removed.
-- **Update this tool:** the tool checks for a newer version once a day.
+- **Update this tool:** the tool checks for a newer version once a day and installs the tagged release.
 
 ## Windows
 1. Download this repo: green **Code** button → **Download ZIP**. Extract it anywhere.
@@ -28,7 +28,7 @@ poe2                                  # menu -> 1) Full setup
 ```
 Other commands: `poe2 fix | doctor | self-update | status | setup | league | build choose | build friend | build install [zip] | filter [level] | launch | verify | tips | paths`
 
-Works with native, Flatpak and Snap Steam, and with Steam libraries on other drives. Needs `curl` and `unzip`, which most distros include.
+Works with native, Flatpak and Snap Steam, and with Steam libraries on other drives. Needs `curl`, `unzip` and `perl`, which most distros include.
 
 ## Which league?
 Make your character in **Conquerors of Wraeclast**, the normal 1.0 league. Don't use Hardcore (a death deletes your character) or Solo Self-Found (SSF characters can't party). Everyone in the group must be in the same league.

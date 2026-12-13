@@ -139,7 +139,7 @@ cmd_filter() {
   if ! curl -fsSL --retry 2 --max-time 60 "$url" -o "$D/$file.tmp"; then
     rm -f "$D/$file.tmp"; fail "Download failed. Check your internet connection and try again."; return 1
   fi
-  if ! head -c 4000 "$D/$file.tmp" | grep -q 'NeverSink'; then
+  if ! grep -q 'NeverSink' < <(head -c 4000 "$D/$file.tmp"); then
     rm -f "$D/$file.tmp"; fail "The download doesn't look like a NeverSink filter; skipped."; return 1
   fi
   mv -f "$D/$file.tmp" "$D/$file"
@@ -160,28 +160,57 @@ select_filter() {
   return 0
 }
 
+# zip_has_build ZIP: 0 = has .build files, 1 = none, 2 = can't be read. (No pipe into grep -q: pipefail + SIGPIPE.)
+# unzip exit 1 = warning (entries still listed); an empty zip is "no builds"; mac metadata (__MACOSX, ._x) doesn't count.
+zip_has_build() {
+  local l rc; l=$(unzip -Z1 "$1" 2>/dev/null); rc=$?
+  [ $rc -le 1 ] || { grep -q 'Empty zipfile' < <(unzip -Z1 "$1" 2>&1) && return 1; return 2; }
+  grep -viE '(^|/)__MACOSX/|(^|/)\._[^/]*$' <<<"$l" | grep -i '\.build$' >/dev/null
+}
+
 # Copy only *.build files from a zip/.build into BuildPlanner (or queue them if the game folder isn't there yet).
 install_build_file() {
-  local f="$1" dest n
+  local f="$1" dest n=0 tmpd p rel base dir target k i
   [ -f "$f" ] || { fail "File not found: $f"; return 1; }
-  case "$f" in
-    *.zip)
-      command -v unzip >/dev/null || { fail "unzip is needed (install it with your package manager)."; return 1; }
-      n=$(unzip -Z1 "$f" 2>/dev/null | grep -c '\.build$')
-      [ "${n:-0}" -gt 0 ] || { fail "$(basename "$f") has no build files in it. Is it the Build Planner export?"; return 1; } ;;
-    *.build) n=1 ;;
+  case "${f,,}" in
+    *.zip)  command -v unzip >/dev/null || { fail "unzip is needed (install it with your package manager)."; return 1; }
+            zip_has_build "$f"; case $? in
+              1) fail "$(basename "$f") has no build files in it. Is it the Build Planner export?"; return 1 ;;
+              2) fail "Couldn't open $(basename "$f") - the download may be incomplete. Download it again."; return 1 ;;
+            esac ;;
+    *.build) ;;
     *) fail "That's not a build file (expected .zip or .build): $f"; return 1 ;;
   esac
   if dest="$(game_docs)"; then dest="$dest/BuildPlanner"; else
     dest="$PENDING"; warn "The game hasn't been launched yet, so I'll keep this build and install it automatically next time."
   fi
   mkdir -p "$dest"
-  case "$f" in
-    *.zip) unzip -o -j -qq "$f" '*.build' -d "$dest" || { fail "Couldn't extract $(basename "$f") (download may be incomplete)."; return 1; } ;;
-    *)     cp -f "$f" "$dest/" ;;
-  esac
-  ok "Installed $n build file(s) from $(basename "$f")."
-  unzip -Z1 "$f" 2>/dev/null | grep -q '^SSF' && say "Tip: in game pick the one starting with 'SSF' unless you plan to trade."
+  local -A cnt=() used=(); local srcs=() rels=() names=() bad=()
+  if [[ "${f,,}" == *.zip ]]; then
+    # Extract with folders kept (unzip refuses ../ paths) into a fixed scratch folder, cleaned before each use.
+    mkdir -p "$STATE_DIR"; find "$STATE_DIR" -maxdepth 1 -name "extract.*" -mmin +60 -exec rm -rf {} + 2>/dev/null   # leftovers from Ctrl-C
+    tmpd=$(mktemp -d "$STATE_DIR/extract.XXXXXX") || { fail "Couldn't create a temporary folder in $STATE_DIR."; return 1; }
+    unzip -o -qq -C "$f" '*.build' -d "$tmpd"
+    if [ $? -gt 1 ]; then rm -rf "$tmpd"; fail "Couldn't extract $(basename "$f") (download may be incomplete)."; return 1; fi
+    while IFS= read -r -d '' p; do srcs+=("$p"); rels+=("${p#"$tmpd"/}"); done < <(find "$tmpd" -type f -iname '*.build' -not -name '._*' -not -ipath '*/__macosx/*' -print0 | sort -z)
+  else
+    srcs=("$f"); rels=("${f##*/}")
+  fi
+  [ ${#srcs[@]} -gt 0 ] || { [ -n "${tmpd:-}" ] && rm -rf "$tmpd"; fail "$(basename "$f") has no usable build files in it."; return 1; }
+  for rel in "${rels[@]}"; do base="${rel##*/}"; k="${base,,}"; cnt[$k]=$(( ${cnt[$k]:-0} + 1 )); done
+  # Lower-case .build names; same-named files from different folders get "Folder - Sub - " added; any clash left gets " (2)".
+  for i in "${!srcs[@]}"; do
+    rel="${rels[$i]}"; base="${rel##*/}"; target="${base%.*}.build"
+    if [ "${cnt[${base,,}]}" -gt 1 ] && [[ "$rel" == */* ]]; then dir="${rel%/*}"; target="${dir//\// - } - $target"; fi
+    k=2; p="$target"; while [ -n "${used[${p,,}]:-}" ]; do p="${target%.build} ($k).build"; k=$((k+1)); done
+    used[${p,,}]=1
+    if cp -f "${srcs[$i]}" "$dest/$p" 2>/dev/null; then names+=("$p"); n=$((n+1)); else bad+=("$p"); fi
+  done
+  [ -n "${tmpd:-}" ] && rm -rf "$tmpd"
+  [ $n -gt 0 ] || { fail "Couldn't install any build file from $(basename "$f")."; return 1; }
+  ok "Installed $n build file(s) from $(basename "$f"):"; printf '             - %s\n' "${names[@]}"
+  printf '%s\n' "${names[@]}" | grep -E '(^|[^[:alpha:]])SSF([^[:alpha:]]|$)' >/dev/null && say "Tip: in game pick the one with 'SSF' in its name unless you plan to trade."
+  if [ ${#bad[@]} -gt 0 ]; then fail "Couldn't install: ${bad[*]}"; return 1; fi
   return 0
 }
 
@@ -196,8 +225,23 @@ install_pending() {
 
 cmd_build_install() {
   if [ $# -eq 0 ]; then
-    local f; f=$(ls -t "$DL_DIR"/*.zip "$DL_DIR"/*.build 2>/dev/null | head -1)
-    [ -n "$f" ] || { fail "No .zip or .build file in $DL_DIR."; return 1; }
+    local f c; f=""
+    # A browser download in progress (Firefox .part, Chrome .crdownload) changed in the last 10 minutes: wait for it.
+    if [ -n "$(find "$DL_DIR" -maxdepth 1 \( -name '*.part' -o -name '*.crdownload' \) -mmin -10 -print -quit 2>/dev/null)" ]; then
+      fail "A download is still in progress in $DL_DIR - wait for it to finish, or give the file name: poe2 build install FILE"; return 1
+    fi
+    while IFS= read -r c; do
+      [ -f "$c" ] || continue
+      if [ -e "$c.part" ] || [ -e "$c.crdownload" ]; then fail "The download of $(basename "$c") looks interrupted - download it again."; return 1; fi
+      if [[ "${c,,}" == *.build ]]; then f="$c"; break; fi
+      command -v unzip >/dev/null || { fail "The newest download is a zip ($(basename "$c")) and unzip is needed to open it (install it with your package manager)."; return 1; }
+      zip_has_build "$c"; case $? in
+        0) f="$c"; break ;;
+        2) if [ -n "$(find "$c" -mmin +60 -print 2>/dev/null)" ]; then continue; fi    # old broken zip: not the export
+           fail "Couldn't open $(basename "$c") - it may be incomplete. Download it again, or give the file name: poe2 build install FILE"; return 1 ;;
+      esac
+    done < <(ls -td "$DL_DIR"/*.[zZ][iI][pP] "$DL_DIR"/*.[bB][uU][iI][lL][dD] 2>/dev/null)
+    [ -n "$f" ] || { fail "No Build Planner download (.zip with .build files, or a .build) in $DL_DIR."; return 1; }
     set -- "$f"
   fi
   local rc=0 f; for f in "$@"; do install_build_file "$f" || rc=1; done
@@ -213,13 +257,21 @@ cmd_build_watch() {
   mkdir -p "$DL_DIR" 2>/dev/null
   say "Waiting for the download in $DL_DIR (up to $((timeout/60)) min). Press Enter to stop waiting."
   while [ $(( $(date +%s) - start )) -lt "$timeout" ]; do
-    for f in "$DL_DIR"/*.zip "$DL_DIR"/*.build; do
+    for f in "$DL_DIR"/*.[zZ][iI][pP] "$DL_DIR"/*.[bB][uU][iI][lL][dD]; do
       [ -f "$f" ] || continue
-      [ "$(stat -c %Y "$f")" -ge "$((start - 2))" ] || continue
-      key="$f:$(stat -c %Y:%s "$f")"; [ -n "${seen[$key]:-}" ] && continue
+      local mt; mt=$(stat -c %Y "$f" 2>/dev/null); [[ "$mt" =~ ^[0-9]+$ ]] || continue
+      [ "$mt" -ge "$((start - 2))" ] || continue
+      key="$f:$mt:$(stat -c %s "$f" 2>/dev/null)"; [ -n "${seen[$key]:-}" ] && continue
       [ -e "$f.part" ] || [ -e "$f.crdownload" ] && continue      # browser still writing it
       sleep 1
-      if [[ "$f" == *.zip ]] && ! unzip -Z1 "$f" 2>/dev/null | grep -q '\.build$'; then seen[$key]=1; continue; fi
+      if [[ "${f,,}" == *.zip ]] && ! command -v unzip >/dev/null; then warn "$(basename "$f") arrived, but unzip is needed to open it (install it with your package manager)."; seen[$key]=1; continue; fi
+      if [[ "${f,,}" == *.zip ]]; then
+        [ -e "$f.part" ] || [ -e "$f.crdownload" ] && continue      # started writing during the pause
+        local zr=0; zip_has_build "$f" || zr=$?
+        [ $zr -eq 2 ] && [ $(( $(date +%s) - mt )) -lt 5 ] && continue   # still being written: look again next round
+        [ $zr -eq 2 ] && warn "$(basename "$f") arrived but can't be opened (incomplete?) - download it again."
+        [ $zr -eq 0 ] || { seen[$key]=1; continue; }
+      fi
       install_build_file "$f" && return 0
       seen[$key]=1
     done
@@ -243,8 +295,15 @@ cmd_build_list() { local D; D="$(game_docs)" || { warn "(game folder not created
 cmd_build_remove() {
   [ $# -ge 1 ] || { fail "usage: poe2 build remove <part-of-name>"; return 1; }
   need_docs || return 1
-  local f n=0; for f in "$D/BuildPlanner"/*"$1"*; do [ -f "$f" ] && rm -v "$f" && n=$((n+1)); done
-  [ $n -gt 0 ] || warn "No build file matched '$1'."
+  local pat="$1" f m=()
+  [[ "$pat" =~ [[:alnum:]] ]] && [[ "$pat" != *[*?]* ]] || { fail "Give part of the build's name (letters or numbers), e.g. poe2 build remove Titan"; return 1; }
+  local lp="${pat,,}" nm
+  for f in "$D/BuildPlanner"/*.[bB][uU][iI][lL][dD]; do nm="${f##*/}"; [ -f "$f" ] && [[ "${nm,,}" == *"$lp"* ]] && m+=("$f"); done
+  [ ${#m[@]} -gt 0 ] || { warn "No build file matched '$pat'."; return 0; }
+  printf '  %s\n' "${m[@]##*/}"
+  if [ ${#m[@]} -gt 1 ] && ! { [ -t 0 ] && have_tty; }; then fail "Several builds match '$pat'; use a more specific part of the name."; return 1; fi
+  if [ -t 0 ] && have_tty; then ask_yn "Delete ${#m[@]} build file(s)?" n || return 0; fi
+  rm -f -- "${m[@]}" && ok "Deleted ${#m[@]} build file(s)."
 }
 
 # ---------- helpers for diagnostics / fixes ----------
@@ -275,6 +334,7 @@ ini_set() {
   local sec="$1" key="$2" val="$3" ini tmp
   ini=$(ini_file) || { warn "No game settings file yet (launch the game once)."; return 1; }
   game_running && { warn "Close the game first, then try again."; return 1; }
+  command -v perl >/dev/null || { warn "perl is needed to change game settings (install it with your package manager)."; return 1; }
   [ -f "$ini.bak-poe2coach" ] || cp -p "$ini" "$ini.bak-poe2coach"
   tmp="$ini.tmp-poe2coach"
   SEC="$sec" KEY="$key" VAL="$val" perl -0777 -pe '
@@ -282,7 +342,8 @@ ini_set() {
     if (/^$k=/m) { s/^$k=[^\r\n]*/$ENV{KEY}=$v/m }
     else { s/^((?:\xEF\xBB\xBF)?\[\Q$s\E\][^\r\n]*)(\r?\n)/$1$2$ENV{KEY}=$v$2/m }
   ' "$ini" > "$tmp" || { rm -f "$tmp"; fail "Couldn't edit the game settings."; return 1; }
-  if grep -aqxF "$key=$val" < <(tr -d '\r' < "$tmp"); then cat "$tmp" > "$ini"; rm -f "$tmp"; return 0; fi
+  if grep -aqxF "$key=$val" < <(tr -d '\r' < "$tmp"); then if [ -L "$ini" ]; then cat "$tmp" > "$ini" && { rm -f "$tmp"; return 0; }
+    else chmod --reference="$ini" "$tmp" 2>/dev/null; mv -f "$tmp" "$ini" && return 0; fi; fi
   rm -f "$tmp"; return 1
 }
 
@@ -328,13 +389,20 @@ fix_reset_settings() {
 
 fix_network() {
   command -v curl >/dev/null || { warn "curl is not installed, so I can't test the connection."; return 1; }
-  local u r bad=0
+  local u r bad=0 srv=0
   for u in https://www.pathofexile.com/ https://pathofexile2.com/ https://store.steampowered.com/; do
     r=$(curl -s -o /dev/null -w '%{http_code} %{time_total}' --max-time 10 "$u" 2>/dev/null) || r="fail"
-    case "$r" in fail|000*) fail "  $u - no response"; bad=1 ;; *) say "  $u - OK ($(awk -v t="${r#* }" 'BEGIN{printf "%.0f ms", t*1000}'))" ;; esac
+    local ms; ms=$(awk -v t="${r#* }" 'BEGIN{printf "%.0f ms", t*1000}')
+    case "$r" in
+      fail|000*) fail "  $u - no response"; bad=1 ;;
+      5*) warn "  $u - reached, but the server has a problem (HTTP ${r%% *}) - maybe maintenance"; srv=1 ;;
+      *) say "  $u - OK (HTTP ${r%% *}, $ms)" ;;
+    esac
   done
-  [ $bad -eq 0 ] && ok "Internet looks fine. If the game still lags, try a different Gateway at the login screen." \
-                 || warn "Some sites didn't answer: check your internet connection, router, or VPN."
+  [ $srv -eq 1 ] && warn "A server answered with an error: check the game's status/news page for maintenance."
+  if [ $bad -eq 0 ] && [ $srv -eq 1 ]; then ok "Your connection works; the problem is on the game's side."
+  elif [ $bad -eq 0 ]; then ok "Internet looks fine. If the game still lags, try a different Gateway at the login screen."
+  else warn "Some sites didn't answer: check your internet connection, router, or VPN."; fi
   return 0
 }
 
@@ -445,7 +513,7 @@ cmd_doctor() {
   if command -v nvidia-smi >/dev/null 2>&1; then
     rep info "GPU: $(nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader 2>/dev/null | head -1)"
   elif command -v lspci >/dev/null 2>&1; then
-    rep info "GPU: $(lspci | grep -Ei 'vga|3d controller' | head -2 | cut -d: -f3- | tr '\n' ';')"
+    rep info "GPU: $(lspci | grep -Ei 'vga|3d controller' | head -2 | cut -d: -f3- | paste -sd ';')"
   fi
 
   # Game settings, builds, filter
@@ -475,9 +543,11 @@ cmd_doctor() {
   # Save a shareable report with personal paths removed
   local out_dir out; out_dir=$(xdg-user-dir DESKTOP 2>/dev/null); [ -d "$out_dir" ] || out_dir="$HOME"
   out="$out_dir/poe2-diagnostics.txt"
+  command -v perl >/dev/null || { warn "perl is needed to save the report (install it with your package manager)."; return 1; }
   # Remove personal folder names (literal matches, so odd characters in paths can't break it).
   { echo "PoE2 diagnostics - $(date '+%Y-%m-%d %H:%M')"; printf '%s\n' "${REPORT[@]}"; } \
-    | H="$HOME" U="${USER:-$(id -un)}" perl -pe 's/\Q$ENV{H}\E(?=\/|$|\s|\))/~/g; if (length $ENV{U}) { s{/(home|media|run/media|var/home)/\Q$ENV{U}\E(?=/|\b)}{/$1/<user>}g }' > "$out"
+    | H="$HOME" U="${USER:-$(id -un)}" perl -pe 's/\Q$ENV{H}\E(?=\/|$|\s|\))/~/g; if (length $ENV{U}) { s{/(home|media|run/media|var/home)/\Q$ENV{U}\E(?=/|\b)}{/$1/<user>}g }' > "$out.tmp" && [ -s "$out.tmp" ] && mv -f "$out.tmp" "$out" \
+    || { rm -f "$out.tmp"; fail "Couldn't save the report to $out_dir."; return 1; }
   echo; ok "Report saved: $out"
   say "Send that file to a friend (or paste it to Claude) if you need help. Personal folder names are removed."
   return 0
@@ -490,19 +560,23 @@ version_newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V
 cmd_self_update() {
   title "Update this tool"
   command -v curl >/dev/null || { fail "curl is needed to check for updates."; return 1; }
-  local rv; rv=$(remote_meta | grep -m1 '^version=' | cut -d= -f2)
+  local rv; rv=$(remote_meta | tr -d '\r' | grep -m1 '^version=' | cut -d= -f2)
   [ -n "$rv" ] || { warn "Couldn't reach GitHub to check for updates. Try again later."; return 1; }
   local lv; lv=$(meta version)
   if [ -z "$lv" ]; then warn "Can't tell which version you have (data/meta.txt is missing) - re-download from https://github.com/$(repo_slug)."; return 1; fi
   if ! version_newer "$rv" "$lv"; then ok "You have the latest version ($lv)."; return 0; fi
   say "A newer version is available: $rv (you have $lv)."
+  [[ "$rv" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { fail "Unexpected version string from GitHub; not updating."; return 1; }
   if [ -d "$ROOT/.git" ] && command -v git >/dev/null; then
     ask_yn "Update now?" || return 0
-    if git -C "$ROOT" pull --ff-only -q; then ok "Updated to $rv. Restart poe2 to use it."
+    [[ "$rv" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { fail "Unexpected version string from GitHub; not updating."; return 1; }
+    git -C "$ROOT" fetch -q --tags origin || { fail "Couldn't download the update. Try again later."; return 1; }
+    git -C "$ROOT" rev-parse -q --verify "refs/tags/v$rv" >/dev/null || { warn "Version $rv isn't published as a release yet. Try again later."; return 1; }
+    if git -C "$ROOT" merge --ff-only -q "v$rv"; then ok "Updated to $rv. Restart poe2 to use it."
     else fail "Couldn't update automatically (local changes?). Run: git -C \"$ROOT\" pull"; fi
   else
-    say "Download the new version from https://github.com/$(repo_slug) (Code > Download ZIP) and replace this folder."
-    open_url "https://github.com/$(repo_slug)"
+    say "Download version $rv from https://github.com/$(repo_slug)/archive/refs/tags/v$rv.zip and replace this folder."
+    open_url "https://github.com/$(repo_slug)/archive/refs/tags/v$rv.zip"
   fi
 }
 
@@ -512,7 +586,7 @@ update_hint() {
   local stamp="$STATE_DIR/last-update-check" now; now=$(date +%s)
   local last; last=$(cat "$stamp" 2>/dev/null); [[ "$last" =~ ^[0-9]+$ ]] || last=0
   [ $(( now - last )) -lt 86400 ] && return 0
-  local rv; rv=$(remote_meta 3 | grep -m1 '^version=' | cut -d= -f2)
+  local rv; rv=$(remote_meta 3 | tr -d '\r' | grep -m1 '^version=' | cut -d= -f2)
   [ -n "$rv" ] || return 0                       # offline: try again next time
   mkdir -p "$STATE_DIR"; echo "$now" > "$stamp"
   local lv; lv=$(meta version); [ -n "$lv" ] || return 0
@@ -533,7 +607,7 @@ ask_choice() {  # ask_choice "question" default opt1 opt2 ...  -> echoes the num
   done
 }
 ask_yn() {  # ask_yn "question" [y|n]
-  local def="${2:-y}" a; read -r -p "$1 [$( [ "$def" = y ] && echo Y/n || echo y/N )] " a </dev/tty || a=""
+  local def="${2:-y}" a; a=""; have_tty && { read -r -p "$1 [$( [ "$def" = y ] && echo Y/n || echo y/N )] " a </dev/tty || a=""; }
   a="${a:-$def}"; [[ "${a,,}" == y* ]]
 }
 press_enter() { read -r -p "Press Enter to continue..." _ </dev/tty || true; }
@@ -584,7 +658,12 @@ cmd_build_friend() {
   title "Use a build from a friend"
   say "Paste the guide link they sent (Mobalytics, Maxroll, poe.ninja...), or the path to a downloaded .zip/.build file."
   local x; read -r -p "> " x </dev/tty || return 1
-  x="${x#"${x%%[![:space:]]*}"}"; x="${x%"${x##*[![:space:]]}"}"; x="${x#file://}"; x="${x//%20/ }"
+  x="${x#"${x%%[![:space:]]*}"}"; x="${x%"${x##*[![:space:]]}"}";
+  case "$x" in \"*\"|\'*\') x="${x:1:${#x}-2}" ;; esac              # drag-and-drop adds quotes
+  local q="'\\''" sq="'"; x="${x//"$q"/$sq}"                               # GNOME pastes 'Bob'\''s.zip'
+  if [[ "$x" == file://* ]]; then x="${x#file://}"                    # decode %20, %27, ...
+    if command -v perl >/dev/null; then x=$(printf '%s' "$x" | perl -pe 's/%([0-9A-Fa-f]{2})/chr hex $1/ge'); else x="${x//%20/ }"; fi
+  elif [ ! -e "$x" ] && [[ "$x" == *\\* ]]; then x=$(printf '%s' "$x" | sed 's/\\\(.\)/\1/g'); fi   # My\ Build.zip
   [ -n "$x" ] || { warn "Nothing entered."; return 1; }
   if [ -f "$x" ]; then install_build_file "$x"; return; fi
   [[ "$x" =~ ^https?:// ]] || { fail "That's neither a web link nor a file I can find."; return 1; }

@@ -7,3 +7,4 @@
 - Character name / level:
 - Setup done: [ ] game installed  [ ] loot filter  [ ] build file  [ ] character made
 - Notes:
+- Party (optional - who you play with and their builds):

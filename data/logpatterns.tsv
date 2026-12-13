@@ -2,7 +2,7 @@ pattern	level	issue	message
 DEVICE_REMOVED|[Dd]evice [Rr]emoved|ErrorDeviceLost|VK_ERROR_DEVICE_LOST|DeviceLost	error	crash	The graphics driver crashed (device lost/removed).
 ErrorFeatureNotPresent|ErrorIncompatibleDriver	error	crash	Your graphics driver is missing a feature the game needs - update the driver or switch graphics mode.
 bad_alloc|[Oo]ut of memory|ErrorOutOfDeviceMemory|ErrorOutOfHostMemory	error	crash	The game ran out of memory (RAM or video memory).
-Deadlock detected	warn	stutter	The game froze (graphics deadlock).
+[Dd]eadlock detected	warn	stutter	The game froze (graphics deadlock).
 Abnormal disconnect|unexpected disconnection|Connection timed out|Lost connection to|Connection lost	warn	disconnect	You were disconnected from the server.
 Failed to open LMDB environment	info	stutter	The shader cache database could not be opened, which can cause extra stutter.
 \[BuildPlanner\].*([Ff]ail|[Ee]rror|[Ii]nvalid)	warn	build	A Build Planner file failed to load.

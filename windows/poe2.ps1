@@ -42,6 +42,11 @@ function Ask-YesNo([string]$question, [bool]$default = $true) {
 
 # ---------- discovery ----------
 function Get-SteamPath {
+    if ($env:POE2_STEAM) {
+        $ok = $false; try { $ok = Test-Path -LiteralPath ($env:POE2_STEAM.TrimEnd('\', '/') + '\steamapps') } catch {}
+        if ($ok) { return ($env:POE2_STEAM -replace '/', '\') }
+        if (-not $script:SteamWarned) { $script:SteamWarned = $true; Say "POE2_STEAM ($env:POE2_STEAM) isn't a Steam folder (no steamapps inside) - ignoring it." 'Yellow' }
+    }
     foreach ($k in 'HKCU:\Software\Valve\Steam', 'HKLM:\SOFTWARE\WOW6432Node\Valve\Steam', 'HKLM:\SOFTWARE\Valve\Steam') {
         try {
             $p = Get-ItemProperty -Path $k -ErrorAction Stop
@@ -158,16 +163,22 @@ function Select-Filter([string]$file) {
 }
 
 # Names of .build entries in a zip, or $null if the zip can't be read (still downloading / corrupt).
+# A real build file in a zip: *.build, but not Mac metadata (__MACOSX folder, ._name files).
+function Test-BuildEntry($e) { return ($e.Name -like '*.build' -and $e.Name -notlike '._*' -and $e.FullName -notmatch '(^|[\\/])__MACOSX[\\/]') }
 function Get-ZipBuildEntries([string]$path) {
     try {
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $zip = [IO.Compression.ZipFile]::OpenRead($path)
-        try { return ,@($zip.Entries | Where-Object { $_.Name -like '*.build' } | ForEach-Object { $_.Name }) }   # comma: don't unroll empty/1-item arrays
+        try { return ,@($zip.Entries | Where-Object { Test-BuildEntry $_ } | ForEach-Object { $_.Name }) }   # comma: don't unroll empty/1-item arrays
         finally { $zip.Dispose() }
     } catch { return $null }
 }
 
 # Copy only *.build files out of a zip (or a single .build) into BuildPlanner. Returns $true on success.
+function Get-SafeFileName([string]$n) {
+    foreach ($c in [IO.Path]::GetInvalidFileNameChars()) { $n = $n.Replace([string]$c, '_') }
+    return $n
+}
 function Install-BuildFile([string]$path) {
     if (-not (Test-Path -LiteralPath $path)) { Say "File not found: $path" 'Red'; return $false }
     $dest = Join-Path (Get-GameDocs) 'BuildPlanner'
@@ -178,23 +189,33 @@ function Install-BuildFile([string]$path) {
             Add-Type -AssemblyName System.IO.Compression.FileSystem
             $zip = [IO.Compression.ZipFile]::OpenRead($path)
             try {
-                foreach ($e in $zip.Entries) {
-                    if ($e.Name -like '*.build') {
-                        [IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path $dest ([IO.Path]::GetFileName($e.Name))), $true)
-                        $installed += $e.Name
-                    }
+                # Same-named files from different folders get "Folder - Sub - " added; any clash left gets " (2)". Names end in .build.
+                $entries = @($zip.Entries | Where-Object { Test-BuildEntry $_ } | Sort-Object FullName)
+                $cnt = @{}; foreach ($e in $entries) { $cnt[$e.Name] = 1 + [int]$cnt[$e.Name] }   # hashtable keys ignore case
+                $used = @{}
+                foreach ($e in $entries) {
+                    $target = [IO.Path]::GetFileNameWithoutExtension($e.Name) + '.build'
+                    $rel = $e.FullName -replace '\\', '/'
+                    if ($cnt[$e.Name] -gt 1 -and $rel.Contains('/')) { $target = ($rel.Substring(0, $rel.LastIndexOf('/')) -replace '/', ' - ') + ' - ' + $target }
+                    $target = Get-SafeFileName $target
+                    $name = $target; $k = 2
+                    while ($used.ContainsKey($name)) { $name = $target.Substring(0, $target.Length - 6) + " ($k).build"; $k++ }
+                    $used[$name] = $true
+                    [IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path $dest $name), $true)
+                    $installed += $name
                 }
             } finally { $zip.Dispose() }
             if ($installed.Count -eq 0) { Say "$([IO.Path]::GetFileName($path)) has no build files in it. Is it the Build Planner export?" 'Red'; return $false }
         } elseif ($path -like '*.build') {
-            Copy-Item -Force -LiteralPath $path -Destination $dest; $installed += [IO.Path]::GetFileName($path)
+            $name = Get-SafeFileName ([IO.Path]::GetFileNameWithoutExtension($path) + '.build')
+            Copy-Item -Force -LiteralPath $path -Destination (Join-Path $dest $name); $installed += $name
         } else { Say "That's not a build file (expected .zip or .build): $path" 'Red'; return $false }
     } catch {
         Say "Couldn't install $([IO.Path]::GetFileName($path)): $($_.Exception.Message)" 'Red'; return $false
     }
     Say "Installed $($installed.Count) build file(s):" 'Green'
     foreach ($n in $installed) { Say "  - $n" }
-    if ($installed | Where-Object { $_ -like 'SSF*' }) { Say 'Tip: in game pick the one starting with "SSF" unless you plan to trade.' }
+    if ($installed | Where-Object { $_ -cmatch '(^|[^a-zA-Z])SSF([^a-zA-Z]|$)' }) { Say 'Tip: in game pick the one with "SSF" in its name unless you plan to trade.' }
     Say 'In game: open the Passive Skill Tree > Build Planner (top-left) > pick the build.'
     return $true
 }
@@ -360,16 +381,23 @@ function Reset-GameSettings {
 }
 
 function Test-Network {
-    $bad = $false
+    $bad = $false; $srv = $false
     foreach ($u in 'https://www.pathofexile.com/', 'https://pathofexile2.com/', 'https://store.steampowered.com/') {
         $sw = [Diagnostics.Stopwatch]::StartNew()
-        try { [void](Invoke-WebRequest -UseBasicParsing -Uri $u -Method Head -TimeoutSec 10); Say ("  {0} - OK ({1} ms)" -f $u, $sw.ElapsedMilliseconds) }
+        $code = 0
+        try { $r = Invoke-WebRequest -UseBasicParsing -Uri $u -Method Head -TimeoutSec 10; $code = [int]$r.StatusCode }
         catch {
-            # Some sites refuse HEAD; any HTTP response still means we reached them.
-            if ($_.Exception.Response) { Say ("  {0} - OK ({1} ms)" -f $u, $sw.ElapsedMilliseconds) } else { Say "  $u - no response" 'Red'; $bad = $true }
+            # Some sites refuse HEAD (4xx); any HTTP answer still means we reached them.
+            if ($_.Exception.Response) { try { $code = [int]$_.Exception.Response.StatusCode } catch { $code = -1 } }
         }
+        if ($code -eq 0) { Say "  $u - no response" 'Red'; $bad = $true }
+        elseif ($code -ge 500) { Say "  $u - reached, but the server has a problem (HTTP $code) - maybe maintenance" 'Yellow'; $srv = $true }
+        elseif ($code -lt 0) { Say ("  {0} - OK (reached, {1} ms)" -f $u, $sw.ElapsedMilliseconds) }
+        else { Say ("  {0} - OK (HTTP {1}, {2} ms)" -f $u, $code, $sw.ElapsedMilliseconds) }
     }
+    if ($srv) { Say "A server answered with an error: check the game's status/news page for maintenance." 'Yellow' }
     if ($bad) { Say "Some sites didn't answer: check your internet connection, router, or VPN." 'Yellow' }
+    elseif ($srv) { Say "Your connection works; the problem is on the game's side." 'Green' }
     else { Say 'Internet looks fine. If the game still lags, try a different Gateway at the login screen.' 'Green' }
 }
 
@@ -591,15 +619,21 @@ function Update-Tool {
     if (-not $lv) { Say "Can't tell which version you have (data\meta.txt is missing) - re-download from https://github.com/$(Get-RepoSlug)" 'Yellow'; return }
     if (-not (Test-VersionNewer $rv $lv)) { Say "You have the latest version ($lv)." 'Green'; return }
     Say "A newer version is available: $rv (you have $lv)."
+    if ($rv -notmatch '^\d+(\.\d+)+$') { Say 'Unexpected version string from GitHub; not updating.' 'Red'; return }
     if (-not (Ask-YesNo 'Download and install it now?')) { return }
     $tmp = Join-Path $env:TEMP ('poe2-coach-update-' + [guid]::NewGuid().ToString('N'))
     try {
         New-Item -ItemType Directory -Force -Path $tmp | Out-Null
         $zip = Join-Path $tmp 'update.zip'
-        Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/$(Get-RepoSlug)/archive/refs/heads/main.zip" -OutFile $zip -TimeoutSec 120
+        try { Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/$(Get-RepoSlug)/archive/refs/tags/v$rv.zip" -OutFile $zip -TimeoutSec 120 }
+        catch {
+            if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404) { throw "version $rv isn't published as a release yet - try again later" }
+            throw
+        }
         Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $tmp 'new') -Force
         $src = Get-ChildItem -LiteralPath (Join-Path $tmp 'new') -Directory | Select-Object -First 1
         if (-not $src -or -not (Test-Path -LiteralPath (Join-Path $src.FullName 'windows\poe2.ps1')) -or -not (Test-Path -LiteralPath (Join-Path $src.FullName 'data\meta.txt'))) { throw 'the download did not look right' }
+        if (-not (Select-String -LiteralPath (Join-Path $src.FullName 'data\meta.txt') -Pattern "^version=$([regex]::Escape($rv))\s*$" -Quiet)) { throw "the download is not version $rv" }
         # Back up what we're about to replace, then copy; the script folder goes last. Roll back on any error.
         $bak = Join-Path $tmp 'backup'
         New-Item -ItemType Directory -Force -Path $bak | Out-Null
