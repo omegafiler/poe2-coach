@@ -84,7 +84,8 @@ function Get-GameDocs {
 function Get-DownloadsDir {
     if ($env:POE2_DOWNLOADS) { return $env:POE2_DOWNLOADS }
     try {
-        $v = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders' -ErrorAction Stop).'{374DE290-123F-4565-9164-0EC925A6F7E2}'
+        # FOLDERID_Downloads. Follows a moved Downloads folder (OneDrive, another drive).
+        $v = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders' -ErrorAction Stop).'{374DE290-123F-4565-9164-39C4925E467B}'
         if ($v) { $v = [Environment]::ExpandEnvironmentVariables($v); if (Test-Path -LiteralPath $v) { return $v } }
     } catch {}
     return Join-Path $env:USERPROFILE 'Downloads'
@@ -258,12 +259,32 @@ function Wait-ForBuildDownload([int]$timeoutSec = 900) {
     return $false
 }
 
+# Guide link saved for the chosen build (Save-State), or $null.
+function Get-SavedGuideUrl {
+    if (-not (Test-Path -LiteralPath $StateFile)) { return $null }
+    $g = Get-Content -LiteralPath $StateFile | Where-Object { $_ -like 'Guide: *' } | Select-Object -First 1
+    if ($g) { $u = $g.Substring(7).Trim(); if ($u -match '^https?://') { return $u } }
+    return $null
+}
+# No build download yet: open the saved build's guide page (Build Planner Export is there) and wait for the zip.
+function Get-BuildFromGuidePage {
+    $url = Get-SavedGuideUrl
+    if ($url) { Get-BuildFile $url; return }
+    Say 'No build chosen yet, so there is no guide page to open. Use "Pick / change my build" or "Use a build link from a friend".' 'Yellow'
+}
+
 function Install-BuildFromDownloads {
     $dl = Get-DownloadsDir
     $f = @(Get-ChildItem -LiteralPath $dl -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -eq '.zip' -or $_.Extension -eq '.build' } |
         Sort-Object LastWriteTime -Descending | Select-Object -First 8)
-    if ($f.Count -eq 0) { Say "No .zip or .build files in $dl." 'Red'; return }
-    $i = Ask-Choice 'Which download is the build file?' ($f | ForEach-Object { "$($_.Name)  ($($_.LastWriteTime))" })
+    if ($f.Count -eq 0) {
+        Say "No .zip or .build files in $dl." 'Yellow'
+        Get-BuildFromGuidePage
+        return
+    }
+    $labels = @($f | ForEach-Object { "$($_.Name)  ($($_.LastWriteTime))" }) + "Not here - open my build's page to download it"
+    $i = Ask-Choice 'Which download is the build file?' $labels
+    if ($i -gt $f.Count) { Get-BuildFromGuidePage; return }
     [void](Install-BuildFile $f[$i - 1].FullName)
 }
 

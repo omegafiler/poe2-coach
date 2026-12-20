@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.3 - 2026-12-20
+- Windows: the tool now finds your Downloads folder when Windows has moved it (OneDrive, another drive). It used the wrong folder ID, so "Install a downloaded build file" and the auto-install after the Build Planner download only looked in C:\Users\<you>\Downloads.
+- Windows: "Install a downloaded build file" has a new last choice, "Not here - open my build's page to download it". With no download at all, it does this by itself: it opens your build's guide page and installs the Build Planner zip as soon as it lands.
+
 ## 1.1.2 - 2026-12-12
 - Clearer about the Claude coach: it's a chat window you use next to the game (alt-tab or second screen), not something inside the game. New README section, and the `/poe2` walkthrough now explains this at the start and at launch, including how to paste items with Ctrl+C.
 - Walkthrough mentions where the Passive Skill Tree / Build Planner is on a controller, not just the P key.
